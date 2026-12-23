@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -108,7 +111,9 @@ fun MediaRow(
     onDelete: () -> Unit = {},
     onItemClick: (MediaItem) -> Unit = {},
     onItemFocused: (MediaItem) -> Unit = {},
-    onReachedEnd: () -> Unit = {},
+    /** Takes priority over [onItemFocused] when set, for the same reason as [onItemClickIndexed]. */
+    onItemFocusedIndexed: ((Int, MediaItem) -> Unit)? = null,
+    onVisibleIndex: ((Int) -> Unit)? = null,
     /**
      * Overridable and index-aware because [MediaItem.key] — `type:tmdbId` —
      * is right for every catalog row, where a title appears at most once,
@@ -225,7 +230,16 @@ fun MediaRow(
         }
 
         CompositionLocalProvider(LocalBringIntoViewSpec provides safeHorizontalScroll) {
+            val rowState = rememberLazyListState()
+            val visibleIndexCallback by rememberUpdatedState(onVisibleIndex)
+            if (onVisibleIndex != null) {
+                LaunchedEffect(rowState, items.size) {
+                    snapshotFlow { rowState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
+                        .collect { index -> if (index != null) visibleIndexCallback?.invoke(index) }
+                }
+            }
             LazyRow(
+                state = rowState,
                 horizontalArrangement = Arrangement.spacedBy(HubDimens.CardSpacing),
                 contentPadding = PaddingValues(horizontal = HubDimens.ScreenPaddingHorizontal),
                 modifier = Modifier
@@ -245,11 +259,7 @@ fun MediaRow(
                             { anchor -> handler(index, item, anchor) }
                         },
                         onFocused = { focused ->
-                            onItemFocused(focused)
-                            // Paging off focus rather than off scroll position:
-                            // on a remote the two are the same thing, and focus
-                            // is the one that fires exactly once per card.
-                            if (focused.key == items.lastOrNull()?.key) onReachedEnd()
+                            onItemFocusedIndexed?.invoke(index, focused) ?: onItemFocused(focused)
                         },
                         progressPercent = progressPercent?.invoke(index, item),
                         isWatched = isWatched?.invoke(index, item) ?: false,

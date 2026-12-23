@@ -28,6 +28,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -87,13 +89,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import com.mdblisthub.tv.R
 import coil3.compose.AsyncImage
@@ -108,6 +110,7 @@ import com.mdblisthub.tv.core.model.PersonSummary
 import com.mdblisthub.tv.core.model.Review
 import com.mdblisthub.tv.core.model.ReviewProvider
 import com.mdblisthub.tv.core.ui.component.FanartBackdrop
+import com.mdblisthub.tv.core.ui.component.HubDialog
 import com.mdblisthub.tv.core.ui.component.HubSpinner
 import com.mdblisthub.tv.core.ui.component.HubSkeletonBlock
 import com.mdblisthub.tv.core.ui.component.MediaRow
@@ -121,14 +124,16 @@ import com.mdblisthub.tv.core.ui.theme.HubDimens
 import com.mdblisthub.tv.core.ui.theme.HubTokens
 import com.mdblisthub.tv.player.OfflineStatus
 import com.mdblisthub.tv.ui.component.HubButton
+import com.mdblisthub.tv.ui.component.formatAirDate
+import com.mdblisthub.tv.ui.component.formatReleaseDate
+import com.mdblisthub.tv.ui.component.runtimeLabel
 import com.mdblisthub.tv.ui.component.text
 import com.mdblisthub.tv.ui.hubViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
 import java.util.Locale
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun DetailScreen(
     graph: DataGraph,
@@ -180,6 +185,7 @@ fun DetailScreen(
     var buttonRowHasFocus by remember { mutableStateOf(false) }
     var trailerOpen by remember { mutableStateOf(false) }
     var episodeDetails by remember { mutableStateOf<Episode?>(null) }
+    var openedReview by remember { mutableStateOf<Review?>(null) }
 
     LaunchedEffect(buttonRowHasFocus) {
         if (buttonRowHasFocus) {
@@ -230,6 +236,7 @@ fun DetailScreen(
     BackHandler {
         when {
             episodeDetails != null -> episodeDetails = null
+            openedReview != null -> openedReview = null
             trailerOpen -> trailerOpen = false
             castBio.member != null -> viewModel.closeCast()
             else -> onBack()
@@ -295,12 +302,18 @@ fun DetailScreen(
                     }
 
                     Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    // Wraps: with a full date this is wider than a phone held
+                    // upright, and a plain row squeezed the genres off it.
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         listOfNotNull(
-                            current.year?.toString(),
+                            current.releaseDate?.let { formatReleaseDate(it, appLanguage) }
+                                ?: current.year?.toString(),
                             current.certification,
-                            current.runtimeMinutes?.let { "$it min" },
-                            current.seasonCount?.let { "$it temporada${if (it > 1) "s" else ""}" },
+                            current.runtimeMinutes?.takeIf { it > 0 }?.let { runtimeLabel(it) },
+                            current.seasonCount?.let { pluralStringResource(R.plurals.detail_season_count, it, it) },
                             current.genres.take(3).joinToString(" · ").takeIf { it.isNotBlank() },
                         ).forEach {
                             Text(it, style = MaterialTheme.typography.titleMedium, color = HubColors.TextDim)
@@ -562,7 +575,7 @@ fun DetailScreen(
 
             if (current.reviews.isNotEmpty()) {
                 item(key = "reviews") {
-                    ReviewsRow(current.reviews)
+                    ReviewsRow(current.reviews, onReviewClick = { openedReview = it })
                 }
             }
 
@@ -635,6 +648,10 @@ fun DetailScreen(
             )
         }
 
+        openedReview?.let { review ->
+            ReviewOverlay(review = review, onDismiss = { openedReview = null })
+        }
+
         if (trailerOpen) {
             TrailerOverlay(
                 imdbId = current.imdbId,
@@ -679,13 +696,12 @@ private fun EpisodeDetailsDialog(
     LaunchedEffect(episode.id) { watchFocus.requestFocus() }
     val metadata = listOfNotNull(
         episode.airDate?.let { formatAirDate(it, appLanguage) },
-        episode.runtimeMinutes?.takeIf { it > 0 }
-            ?.let { stringResource(R.string.detail_episode_runtime, it) },
+        episode.runtimeMinutes?.takeIf { it > 0 }?.let { runtimeLabel(it) },
         episode.voteAverage?.takeIf { it > 0.0 }
             ?.let { stringResource(R.string.detail_episode_rating, it) },
     ).joinToString("  •  ")
 
-    Dialog(
+    HubDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
@@ -973,34 +989,6 @@ private val UNWATCHED_BLUR_RADIUS = 6.dp
  */
 private const val UNWATCHED_ALPHA_FALLBACK = 0.45f
 
-/**
- * TMDB's `air_date` ("2026-12-18") as a short weekday + date, matching the
- * three formats this app ships strings for:
- *
- * pt: "sex., 18/12/2026"   en: "Fri, Dec 18, 2026"   es: "vie., 18 dic 2026"
- * fr: "ven. 18 déc. 2026"
- *
- * Takes the raw "pt"/"en"/"es"/"fr" code rather than a `Locale` — `Locale.forLanguageTag`
- * on a bare "pt" resolves to European Portuguese, whose CLDR weekday
- * abbreviations don't reliably match Brazil's; building the locale explicitly
- * for each branch pins the exact one this format was written against.
- *
- * `minSdk` is 24 without core library desugaring — see the note on
- * `SyncMappers.formatter()` — so this reaches for `SimpleDateFormat` rather
- * than `java.time`, the same tradeoff the rest of the app already made.
- */
-private fun formatAirDate(airDate: String, language: String): String? {
-    val parsed = runCatching {
-        SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(airDate)
-    }.getOrNull() ?: return null
-    return when (language) {
-        "pt" -> SimpleDateFormat("EEE, dd/MM/yyyy", Locale.forLanguageTag("pt-BR")).format(parsed)
-        "es" -> SimpleDateFormat("EEE, d MMM yyyy", Locale.forLanguageTag("es")).format(parsed)
-        "fr" -> SimpleDateFormat("EEE d MMM yyyy", Locale.FRENCH).format(parsed)
-        else -> SimpleDateFormat("EEE, MMM d, yyyy", Locale.US).format(parsed)
-    }
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CastRow(current: com.mdblisthub.tv.core.model.MediaDetail, onCastClick: (CastMember) -> Unit) {
@@ -1181,7 +1169,7 @@ private fun openUrl(context: Context, url: String) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ReviewsRow(reviews: List<Review>) {
+private fun ReviewsRow(reviews: List<Review>, onReviewClick: (Review) -> Unit) {
     if (reviews.isEmpty()) return
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1210,7 +1198,7 @@ private fun ReviewsRow(reviews: List<Review>) {
                             color = if (focused) HubColors.Accent else HubColors.Border,
                             shape = RoundedCornerShape(10.dp),
                         )
-                        .focusable(interactionSource = interaction)
+                        .clickable(interactionSource = interaction, indication = null) { onReviewClick(review) }
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -1253,6 +1241,69 @@ private fun ReviewsRow(reviews: List<Review>) {
                     )
                 }
             }
+        }
+    }
+}
+
+/** A review's full text, which its card in the row cuts at six lines. */
+@Composable
+private fun ReviewOverlay(review: Review, onDismiss: () -> Unit) {
+    val closeButtonFocus = remember { FocusRequester() }
+    LaunchedEffect(review) { closeButtonFocus.requestFocus() }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(HubColors.Background.copy(alpha = 0.75f))
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }, onClick = onDismiss)
+            // Outside the card, so it keeps clear of the edges in landscape.
+            .padding(vertical = 24.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 720.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(HubColors.Surface)
+                .border(1.dp, HubColors.Border, RoundedCornerShape(16.dp))
+                // The card owns its taps; only the surrounding scrim closes it.
+                .pointerInput(Unit) { detectTapGestures {} }
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(review.author, style = MaterialTheme.typography.headlineMedium, color = HubColors.Text)
+                    Text(review.provider.label(), style = MaterialTheme.typography.labelLarge, color = review.provider.color())
+                }
+                review.rating?.let {
+                    Text(
+                        text = "★ ${String.format(Locale.forLanguageTag("pt-BR"), "%.1f", it)}",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = HubColors.Imdb,
+                    )
+                }
+            }
+            Text(
+                text = review.content,
+                style = MaterialTheme.typography.bodyLarge,
+                color = HubColors.TextDim,
+                // `fill = false`: a short review gets a short card, and a long
+                // one scrolls without pushing the button off the screen.
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+            )
+            HubButton(
+                text = stringResource(R.string.detail_close),
+                onClick = onDismiss,
+                modifier = Modifier.focusRequester(closeButtonFocus),
+            )
         }
     }
 }

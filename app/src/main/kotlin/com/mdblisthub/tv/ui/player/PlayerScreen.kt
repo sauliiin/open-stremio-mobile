@@ -81,6 +81,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
@@ -111,6 +112,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -132,6 +134,8 @@ import com.mdblisthub.tv.core.data.DataGraph
 import com.mdblisthub.tv.core.model.CastMember
 import com.mdblisthub.tv.core.model.MediaType
 import com.mdblisthub.tv.core.model.PlayableStream
+import com.mdblisthub.tv.core.model.SkipSegment
+import com.mdblisthub.tv.core.model.SkipSegmentKind
 import com.mdblisthub.tv.core.model.SubtitleOption
 import com.mdblisthub.tv.core.ui.component.FanartBackdrop
 import com.mdblisthub.tv.core.ui.component.HubSpinner
@@ -139,6 +143,7 @@ import com.mdblisthub.tv.core.ui.theme.HubColors
 import com.mdblisthub.tv.core.ui.theme.HubTokens
 import com.mdblisthub.tv.player.ExoVideoSurface
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import com.mdblisthub.tv.player.MAX_SUBTITLE_OFFSET_MS
 import com.mdblisthub.tv.player.NO_TRACK
 import com.mdblisthub.tv.player.PlaybackFailure
@@ -301,10 +306,10 @@ fun PlayerScreen(
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val castPreview by viewModel.castPreview.collectAsStateWithLifecycle()
     val playback by viewModel.controller.state.collectAsStateWithLifecycle()
-    // The playhead and the caption change on a timer and on every line of
-    // dialogue, so the controller publishes them apart from its state.
+    // The playhead changes on a timer, so the controller publishes it apart
+    // from its state. The caption has a flow of its own too, read inside
+    // [ExternalSubtitleLayer].
     val position by viewModel.controller.position.collectAsStateWithLifecycle()
-    val activeSubtitleCue by viewModel.controller.activeSubtitleCue.collectAsStateWithLifecycle()
     val autoPlayNextEpisode by viewModel.autoPlayNextEpisode.collectAsStateWithLifecycle()
 
     // ------------------------------------------------------ picture-in-picture
@@ -382,12 +387,17 @@ fun PlayerScreen(
     val latestPlayNextAtCountdownEnd by rememberUpdatedState(playNextAtCountdownEnd)
     val latestNextEpisode by rememberUpdatedState(ui.nextEpisode)
 
+    // Where the credits begin, when IntroDB knows: the handoff card then
+    // arrives as they start rather than at a flat 93% of the runtime.
+    val creditsStartMs = creditsStartMs(ui.skipSegments, position.durationMs)
+
     LaunchedEffect(
         autoPlayNextEpisode,
         ui.nextEpisode?.season,
         ui.nextEpisode?.episode,
         playback.phase,
-        position.progress,
+        position,
+        creditsStartMs,
     ) {
         if (!autoPlayNextEpisode) {
             nextPromptVisible = false
@@ -400,6 +410,8 @@ fun PlayerScreen(
                 phase = playback.phase,
                 progress = position.progress,
                 alreadyTriggered = nextPromptTriggered,
+                positionMs = position.positionMs,
+                creditsStartMs = creditsStartMs,
             )
         ) {
             playNextAtCountdownEnd = true
@@ -538,8 +550,27 @@ fun PlayerScreen(
 
     // Tells the controller whether anything is reading the position, so it can
     // drop from polling twice a second to once every four while the OSD is
-    // away — which is most of a film.
-    LaunchedEffect(osdVisible) { viewModel.controller.setOsdVisible(osdVisible) }
+    // away — which is most of a film. A skip button about to appear counts as
+    // reading it: at the slow rate it would show up to four seconds late.
+    val watchingSkip = !inPipMode && nearSkipSegment(ui.skipSegments, position.positionMs)
+    LaunchedEffect(osdVisible, watchingSkip) {
+        viewModel.controller.setOsdVisible(osdVisible || watchingSkip)
+    }
+
+    // The intro, recap or credits the viewer is inside, if any. Pickers and
+    // the cast rail cover the corner it would sit in, the next-episode card
+    // already *is* the credits action, and the floating window has no room.
+    val activeSkip = activeSkipSegment(ui.skipSegments, position.positionMs, position.durationMs)
+        ?.takeIf { playback.canShowVideo && !overlayOpen && !castRailOpen && !inPipMode }
+
+    fun skip(segment: SkipSegment) {
+        val next = ui.nextEpisode
+        if (segment.kind == SkipSegmentKind.OUTRO && next != null) {
+            onPlayNextEpisode(next.season, next.episode)
+        } else {
+            viewModel.controller.seekTo(segment.endMs)
+        }
+    }
 
     // Closing a picker and re-composing the OSD happen in the same snapshot.
     // Wait a frame so the picker's disappearing focus target cannot clear the
@@ -635,6 +666,11 @@ fun PlayerScreen(
                 // first and would re-wake it right before (or after)
                 // `BackHandler` puts it away.
                 if (event.key == Key.Back) return@onPreviewKeyEvent false
+                // A keyboard's way to the skip button, which never takes focus.
+                if (activeSkip != null && !controlsFocused && event.key in CONFIRM_KEYS) {
+                    skip(activeSkip)
+                    return@onPreviewKeyEvent true
+                }
                 // Read before the poke() below moves it, so this still
                 // reflects whether the OSD was hidden *before* this press.
                 val wasHidden = !osdVisible
@@ -919,10 +955,11 @@ fun PlayerScreen(
 
         // Independent of the OSD gradient: a caption still belongs on screen
         // while the controls are hidden, which is most of a film's runtime.
-        val subtitleCue = activeSubtitleCue
-        if (playback.canShowVideo && !listOverlayOpen && !inPipMode && !subtitleCue.isNullOrBlank()) {
-            ExternalSubtitleOverlay(
-                text = subtitleCue,
+        // Collected inside the layer: the cue changes once per line of
+        // dialogue, and read here it recomposed the whole player every time.
+        if (playback.canShowVideo && !listOverlayOpen && !inPipMode) {
+            ExternalSubtitleLayer(
+                cue = viewModel.controller.activeSubtitleCue,
                 liftForOsd = osdOnScreen,
                 liftForCast = castRailOpen,
                 color = parsedSubtitleColor,
@@ -995,6 +1032,17 @@ fun PlayerScreen(
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
+
+        // After the OSD, so a tap reaches the button rather than the gradient.
+        SkipSegmentLayer(
+            segment = activeSkip,
+            hasNextEpisode = ui.nextEpisode != null,
+            liftForOsd = osdOnScreen,
+            liftForCaption = playback.externalSubtitle != null ||
+                playback.currentSubtitleId != NO_TRACK,
+            onSkip = ::skip,
+            modifier = Modifier.align(Alignment.BottomEnd),
+        )
     }
 
     if (subtitlePickerOpen) {
@@ -1220,14 +1268,130 @@ private fun NextEpisodePrompt(
     }
 }
 
+/**
+ * Whether the next-episode card should slide in now: at the start of the
+ * credits when [creditsStartMs] knows where that is, at [AUTO_NEXT_THRESHOLD]
+ * of the runtime otherwise.
+ */
 internal fun shouldOfferNextEpisode(
     enabled: Boolean,
     hasNextEpisode: Boolean,
     phase: PlaybackPhase,
     progress: Float,
     alreadyTriggered: Boolean,
-): Boolean = enabled && hasNextEpisode && !alreadyTriggered &&
-    phase == PlaybackPhase.PLAYING && progress >= AUTO_NEXT_THRESHOLD
+    positionMs: Long = 0,
+    creditsStartMs: Long? = null,
+): Boolean {
+    if (!enabled || !hasNextEpisode || alreadyTriggered || phase != PlaybackPhase.PLAYING) return false
+    return if (creditsStartMs != null) positionMs >= creditsStartMs else progress >= AUTO_NEXT_THRESHOLD
+}
+
+/**
+ * The last stretch of a segment gets no button: with this little left, the
+ * press would land after the segment has already ended on its own.
+ */
+private const val SKIP_TAIL_MS = 1_500L
+
+/**
+ * How far ahead of a segment the position is read at full rate. Has to
+ * clear the controller's idle tick (4s), or the slow tick can step straight
+ * over the start and show the button seconds late.
+ */
+private const val SKIP_LOOKAHEAD_MS = 6_000L
+
+/** The segment [positionMs] sits inside, if it still has a button's worth left. */
+internal fun activeSkipSegment(
+    segments: List<SkipSegment>,
+    positionMs: Long,
+    durationMs: Long,
+): SkipSegment? = segments.firstOrNull { segment ->
+    positionMs >= segment.startMs &&
+        positionMs < segment.endMs - SKIP_TAIL_MS &&
+        // A segment past the end of this file was timed on a longer cut.
+        (durationMs <= 0 || segment.startMs < durationMs)
+}
+
+/** Whether a segment is current or about to be — see [SKIP_LOOKAHEAD_MS]. */
+internal fun nearSkipSegment(segments: List<SkipSegment>, positionMs: Long): Boolean =
+    segments.any { positionMs >= it.startMs - SKIP_LOOKAHEAD_MS && positionMs < it.endMs }
+
+/**
+ * Where the credits start, for the next-episode card. Ignored when it lands in
+ * the first half of the file: that is a timing from a different cut, and the
+ * card arriving mid-episode would be far worse than arriving at 93%.
+ */
+internal fun creditsStartMs(segments: List<SkipSegment>, durationMs: Long): Long? {
+    if (durationMs <= 0) return null
+    val outro = segments.firstOrNull { it.kind == SkipSegmentKind.OUTRO } ?: return null
+    return outro.startMs.takeIf { it >= durationMs / 2 && it < durationMs }
+}
+
+/**
+ * The "Skip intro" button, bottom-right like the streaming services'.
+ *
+ * Touch taps it directly. It never takes keyboard focus, so it cannot strand
+ * it when the button disappears at the end of its segment — a keyboard's OK
+ * reaches it through the screen's key handler instead.
+ */
+@Composable
+private fun SkipSegmentLayer(
+    segment: SkipSegment?,
+    hasNextEpisode: Boolean,
+    liftForOsd: Boolean,
+    /** Subtitles are on, and on a phone's width a long line reaches this corner. */
+    liftForCaption: Boolean,
+    onSkip: (SkipSegment) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // Held through the exit fade, so the label does not blank out as it goes.
+    // A plain holder rather than state: it only ever lags [segment], and
+    // writing state during composition would schedule a recomposition.
+    val held = remember { arrayOfNulls<SkipSegment>(1) }
+    if (segment != null) held[0] = segment
+    val shown = segment ?: held[0]
+
+    val bottomPadding by animateDpAsState(
+        (if (liftForOsd) 168.dp else 40.dp) + (if (liftForCaption) 72.dp else 0.dp),
+        focusTween(),
+        label = "skip-lift",
+    )
+
+    AnimatedVisibility(
+        visible = segment != null,
+        enter = fadeIn(animationSpec = tween(HubTokens.Motion.normalMillis)),
+        exit = fadeOut(animationSpec = tween(HubTokens.Motion.fastMillis)),
+        modifier = modifier.padding(end = 28.dp, bottom = bottomPadding),
+    ) {
+        val current = shown ?: return@AnimatedVisibility
+        val label = when {
+            // With an episode to follow, the action on the credits is that
+            // episode — see `skip` in PlayerScreen — not the end of the file.
+            current.kind == SkipSegmentKind.OUTRO && hasNextEpisode -> R.string.player_next_episode
+            current.kind == SkipSegmentKind.OUTRO -> R.string.player_skip_credits
+            current.kind == SkipSegmentKind.RECAP -> R.string.player_skip_recap
+            else -> R.string.player_skip_intro
+        }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .heightIn(min = OSD_BUTTON_SIZE)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color.White)
+                .focusProperties { canFocus = false }
+                .clickable(role = Role.Button) { onSkip(current) }
+                .padding(horizontal = 24.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+        ) {
+            Text(
+                text = stringResource(label),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = Color.Black,
+                maxLines = 1,
+            )
+        }
+    }
+}
 
 internal enum class PlayerEdgeControl { BRIGHTNESS, VOLUME }
 
@@ -1669,6 +1833,28 @@ private fun SourceRow(
  * background — so a title with an addon subtitle and one with an embedded
  * one read as the same feature.
  */
+@Composable
+private fun ExternalSubtitleLayer(
+    cue: StateFlow<String?>,
+    liftForOsd: Boolean,
+    liftForCast: Boolean,
+    color: Color,
+    backgroundColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val text by cue.collectAsStateWithLifecycle()
+    text?.takeIf { it.isNotBlank() }?.let {
+        ExternalSubtitleOverlay(
+            text = it,
+            liftForOsd = liftForOsd,
+            liftForCast = liftForCast,
+            color = color,
+            backgroundColor = backgroundColor,
+            modifier = modifier,
+        )
+    }
+}
+
 @Composable
 private fun ExternalSubtitleOverlay(
     text: String,

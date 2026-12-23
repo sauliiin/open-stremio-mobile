@@ -1,6 +1,4 @@
 package com.mdblisthub.tv.navigation
-import androidx.compose.ui.res.stringResource
-import com.mdblisthub.tv.R
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,9 +10,10 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -22,20 +21,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.mdblisthub.tv.R
 import com.mdblisthub.tv.core.data.DataGraph
-import com.mdblisthub.tv.core.model.LandscapeArtwork
+import com.mdblisthub.tv.core.model.CardArtwork
 import com.mdblisthub.tv.core.model.MediaItem
 import com.mdblisthub.tv.core.model.MediaType
 import com.mdblisthub.tv.core.model.ResumePoint
-import com.mdblisthub.tv.core.ui.component.LandscapeArtworkLoader
+import com.mdblisthub.tv.core.ui.component.CardArtworkLoader
 import com.mdblisthub.tv.core.ui.component.LoadingScreen
-import com.mdblisthub.tv.core.ui.component.LocalLandscapeArtworkLoader
+import com.mdblisthub.tv.core.ui.component.LocalCardArtworkLoader
 import com.mdblisthub.tv.core.ui.component.BottomNavBar
 import com.mdblisthub.tv.core.ui.component.PosterActionOverlay
 import com.mdblisthub.tv.core.ui.component.RailItem
@@ -50,10 +55,13 @@ import com.mdblisthub.tv.ui.settings.SettingsScreen
 import com.mdblisthub.tv.ui.welcome.WelcomeScreen
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import java.util.concurrent.atomic.AtomicInteger
 
 object Routes {
     const val LOGIN = "login"
@@ -136,35 +144,63 @@ fun HubNavHost(graph: DataGraph) {
         return
     }
 
-    val artworkCache = remember { mutableStateMapOf<String, LandscapeArtwork>() }
-    val artworkRequests = remember { mutableSetOf<String>() }
-    val artworkPermits = remember { Semaphore(16) }
     val artworkScope = rememberCoroutineScope()
-    val artworkLoader = remember(graph, artworkScope) {
-        LandscapeArtworkLoader(
-            artworkFor = { item -> artworkCache[item.key] },
+    val localeGeneration by graph.media.localeGeneration.collectAsStateWithLifecycle()
+    val artworkStates = remember(localeGeneration) { mutableMapOf<String, MutableState<CardArtwork?>>() }
+    val artworkStateFor: (String) -> MutableState<CardArtwork?> = remember(localeGeneration) {
+        { key -> artworkStates.getOrPut(key) { mutableStateOf(null) } }
+    }
+    val artworkPermits = remember { Semaphore(8) }
+    val artworkLocks = remember(localeGeneration) { Array(128) { Mutex() } }
+    val artworkLoader = remember(graph, artworkStateFor, artworkLocks) {
+        CardArtworkLoader(
+            artworkFor = { item -> artworkStateFor(item.key).value },
             request = { item ->
-                // All calls happen from a card effect on the main thread. The
-                // set makes recomposition and repeated shelves share one call.
-                if (artworkRequests.add(item.key)) {
-                    artworkScope.launch {
-                        val artwork = artworkPermits.withPermit {
-                            graph.media.resolveLandscapeArtwork(item)
-                        }
-                        artworkCache[item.key] = artwork
+                val state = artworkStateFor(item.key)
+                val lock = artworkLocks[item.key.hashCode().and(Int.MAX_VALUE) % artworkLocks.size]
+                lock.withLock {
+                    if (state.value == null) {
+                        state.value = artworkPermits.withPermit { graph.media.resolveCardArtwork(item) }
                     }
                 }
             },
         )
     }
 
-    CompositionLocalProvider(LocalLandscapeArtworkLoader provides artworkLoader) {
+    /**
+     * Counts the trips after which Home's rows may really have changed.
+     *
+     * A title, the search and the tabs of Home itself are browsing: coming
+     * back from them reuses the last refresh. Anywhere else can change the
+     * account — the player, Settings, Addons, sign-in — and so can the app
+     * having been in the background, where anything at all may have happened
+     * on another device. See `HomeViewModel.refreshDynamicRows`.
+     */
+    val tripsAway = remember { AtomicInteger(0) }
+    LaunchedEffect(navController) {
+        navController.currentBackStackEntryFlow.collect { entry ->
+            when (entry.destination.route) {
+                Routes.HOME, Routes.LISTS, Routes.DETAIL, Routes.SEARCH -> Unit
+                else -> tripsAway.incrementAndGet()
+            }
+        }
+    }
+    val activityLifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(activityLifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) tripsAway.incrementAndGet()
+        }
+        activityLifecycle.addObserver(observer)
+        onDispose { activityLifecycle.removeObserver(observer) }
+    }
+
+    CompositionLocalProvider(LocalCardArtworkLoader provides artworkLoader) {
         val openTitle: (MediaItem) -> Unit = { item ->
             // Retaining the clicked card lets the destination paint its
             // backdrop immediately, while the heavier detail record catches
             // up from Room/network.
             detailSeed = item.copy(
-                backdropUrl = item.backdropUrl ?: artworkCache[item.key]?.backdropUrl,
+                backdropUrl = item.backdropUrl ?: artworkStateFor(item.key).value?.backdropUrl,
             )
             navController.navigate(Routes.detail(item.type, item.tmdbId))
         }
@@ -253,6 +289,7 @@ fun HubNavHost(graph: DataGraph) {
                 },
                 onPlay = playItem,
                 onChooseSource = chooseItemSource,
+                tripsAway = tripsAway::get,
             )
         }
 
@@ -265,6 +302,7 @@ fun HubNavHost(graph: DataGraph) {
                 onPlay = playItem,
                 onChooseSource = chooseItemSource,
                 initialEditMode = true,
+                tripsAway = tripsAway::get,
             )
         }
 

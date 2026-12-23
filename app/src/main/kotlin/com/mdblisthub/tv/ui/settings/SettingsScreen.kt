@@ -95,6 +95,7 @@ import com.mdblisthub.tv.core.model.LibraryProvider
 import com.mdblisthub.tv.core.model.TraktAccount
 import com.mdblisthub.tv.core.model.TraktLinkFailure
 import com.mdblisthub.tv.core.model.TraktLinkState
+import com.mdblisthub.tv.core.ui.component.HubDialog
 import com.mdblisthub.tv.core.ui.theme.HubColors
 import com.mdblisthub.tv.core.ui.theme.HubDimens
 import com.mdblisthub.tv.core.ui.theme.HubTokens
@@ -164,7 +165,9 @@ data class SettingsUiState(
     val autotrailer: Boolean = false,
     val introEnabled: Boolean = false,
     val audioLanguage: String = "en",
+    val alwaysDecodeDtsHd: Boolean = false,
     val autoPlayNextEpisode: Boolean = false,
+    val skipSegmentsEnabled: Boolean = true,
     val libraryProvider: LibraryProvider = LibraryProvider.MDBLIST,
     val dimUnwatchedEpisodes: Boolean = false,
     val traktAccount: TraktAccount? = null,
@@ -262,6 +265,12 @@ class SettingsViewModel(private val graph: DataGraph) : ViewModel() {
                 }
                 .combine(graph.uiPreferences.autoPlayNextEpisode) { partial, value ->
                     partial.copy(autoPlayNextEpisode = value)
+                }
+                .combine(graph.uiPreferences.skipSegmentsEnabled) { partial, value ->
+                    partial.copy(skipSegmentsEnabled = value)
+                }
+                .combine(graph.uiPreferences.alwaysDecodeDtsHd) { partial, value ->
+                    partial.copy(alwaysDecodeDtsHd = value)
                 }
                 .collect { _state.value = it }
         }
@@ -451,6 +460,12 @@ class SettingsViewModel(private val graph: DataGraph) : ViewModel() {
     fun setAudioLanguage(lang: String) = viewModelScope.launch { graph.uiPreferences.saveAudioLanguage(lang) }
     fun toggleAutoPlayNextEpisode() = viewModelScope.launch {
         graph.uiPreferences.saveAutoPlayNextEpisode(!_state.value.autoPlayNextEpisode)
+    }
+    fun toggleSkipSegments() = viewModelScope.launch {
+        graph.uiPreferences.saveSkipSegmentsEnabled(!_state.value.skipSegmentsEnabled)
+    }
+    fun toggleAlwaysDecodeDtsHd() = viewModelScope.launch {
+        graph.uiPreferences.saveAlwaysDecodeDtsHd(!_state.value.alwaysDecodeDtsHd)
     }
     fun toggleDimUnwatchedEpisodes() = viewModelScope.launch { graph.uiPreferences.saveDimUnwatchedEpisodes(!_state.value.dimUnwatchedEpisodes) }
 
@@ -648,7 +663,7 @@ fun SettingsScreen(
         )
     }
     if (confirmSignOut) {
-        androidx.compose.ui.window.Dialog(onDismissRequest = { confirmSignOut = false }) {
+        HubDialog(onDismissRequest = { confirmSignOut = false }) {
             HubGlassCard(
                 modifier = Modifier.widthIn(max = 430.dp),
                 strong = true,
@@ -1089,6 +1104,28 @@ private fun SettingsPagePane(
                             )
                         },
                         onClick = viewModel::toggleAutoPlayNextEpisode,
+                    )
+                    SettingsDivider()
+                    HubSettingRow(
+                        title = stringResource(R.string.settings_skip_segments),
+                        trailing = {
+                            HubToggle(
+                                checked = state.skipSegmentsEnabled,
+                                onCheckedChange = { viewModel.toggleSkipSegments() },
+                            )
+                        },
+                        onClick = viewModel::toggleSkipSegments,
+                    )
+                    SettingsDivider()
+                    HubSettingRow(
+                        title = stringResource(R.string.settings_always_decode_dts_hd),
+                        trailing = {
+                            HubToggle(
+                                checked = state.alwaysDecodeDtsHd,
+                                onCheckedChange = { viewModel.toggleAlwaysDecodeDtsHd() },
+                            )
+                        },
+                        onClick = viewModel::toggleAlwaysDecodeDtsHd,
                     )
                     SettingsDivider()
                     HubSettingRow(
@@ -1749,7 +1786,7 @@ private fun MdblistKeyOverlay(
     onDismiss: () -> Unit,
 ) {
     val shape = RoundedCornerShape(HubTokens.Radius.lg)
-    androidx.compose.ui.window.Dialog(
+    HubDialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
     ) {
@@ -1843,7 +1880,7 @@ private fun LanguagePickerOverlay(
     selectedCode: String,
     onSelect: (String) -> Unit,
 ) {
-    androidx.compose.ui.window.Dialog(
+    HubDialog(
         onDismissRequest = { onSelect(selectedCode) },
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
     ) {

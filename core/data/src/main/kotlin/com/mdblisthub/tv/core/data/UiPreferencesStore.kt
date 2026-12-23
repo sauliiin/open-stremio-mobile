@@ -13,6 +13,7 @@ import com.mdblisthub.tv.core.model.LibraryProvider
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.runBlocking
 
 private val Context.uiPreferencesDataStore: DataStore<Preferences> by preferencesDataStore(name = "ui-preferences")
 
@@ -119,11 +120,42 @@ class UiPreferencesStore(context: Context) {
         store.edit { it[KEY_AMOLED_MODE] = enabled }
     }
 
+    val alwaysDecodeDtsHd: Flow<Boolean> = store.data.map { prefs ->
+        prefs[KEY_ALWAYS_DECODE_DTS_HD] ?: false
+    }
+
+    suspend fun saveAlwaysDecodeDtsHd(enabled: Boolean) {
+        store.edit { it[KEY_ALWAYS_DECODE_DTS_HD] = enabled }
+    }
+
+    val skipSegmentsEnabled: Flow<Boolean> = store.data.map { prefs ->
+        prefs[KEY_SKIP_SEGMENTS_ENABLED] ?: true
+    }
+    suspend fun saveSkipSegmentsEnabled(enabled: Boolean) {
+        store.edit { it[KEY_SKIP_SEGMENTS_ENABLED] = enabled }
+    }
+
+    /**
+     * The interface language before [language] has emitted.
+     *
+     * Versions up to 1.1.26 never mirrored it, so the first launch after an
+     * update finds nothing here. Answering "en" then would open a Portuguese
+     * app in English and, on every launch since nothing else fills the mirror,
+     * throw the cached titles away as if the language had just been changed.
+     * That one launch reads DataStore instead, and leaves the answer behind.
+     */
+    fun startupLanguage(): String =
+        startupMirror.getString(KEY_LANGUAGE.name, null)
+            ?: runBlocking { language.first() }.also { stored ->
+                startupMirror.edit().putString(KEY_LANGUAGE.name, stored).apply()
+            }
+
     val language: Flow<String> = store.data.map { prefs ->
         prefs[KEY_LANGUAGE] ?: "en" // Default language
     }
     suspend fun saveLanguage(lang: String) {
         store.edit { it[KEY_LANGUAGE] = lang }
+        startupMirror.edit().putString(KEY_LANGUAGE.name, lang).apply()
     }
 
     val subtitleAutoDownload: Flow<Boolean> = store.data.map { prefs ->
@@ -239,6 +271,8 @@ class UiPreferencesStore(context: Context) {
         val KEY_AMOLED_MODE = booleanPreferencesKey("amoled_mode")
         val KEY_INTRO_ENABLED = booleanPreferencesKey("intro_enabled")
         val KEY_LIBRARY_PROVIDER = stringPreferencesKey("library_provider")
+        val KEY_ALWAYS_DECODE_DTS_HD = booleanPreferencesKey("always_decode_dts_hd")
+        val KEY_SKIP_SEGMENTS_ENABLED = booleanPreferencesKey("skip_segments_enabled")
         val KEY_LANGUAGE = stringPreferencesKey("language")
         val KEY_SUBTITLE_AUTO_DOWNLOAD = booleanPreferencesKey("subtitle_auto_download")
         val KEY_SUBTITLE_LANGUAGE = stringPreferencesKey("subtitle_language")

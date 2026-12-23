@@ -16,6 +16,7 @@ import com.mdblisthub.tv.core.data.repository.StremioAccountRepository
 import com.mdblisthub.tv.core.data.repository.TrailerRepository
 import com.mdblisthub.tv.core.data.repository.TraktAuthRepository
 import com.mdblisthub.tv.core.data.repository.SimklAuthRepository
+import com.mdblisthub.tv.core.data.repository.SkipSegmentsRepository
 import com.mdblisthub.tv.core.data.repository.WikipediaRepository
 import com.mdblisthub.tv.core.data.repository.source.MdblistHomeFeedSource
 import com.mdblisthub.tv.core.data.repository.source.MdblistLibrarySource
@@ -60,11 +61,9 @@ class DataGraph(context: Context) {
 
     val network: NetworkModule by lazy {
         NetworkModule(appContext).also { module ->
-            // The HTTP layer reads the Trakt credential through this — see
-            // `NetworkModule.traktTokens`. Resolved at call time rather than
-            // handed `traktAuth` itself: that repository is built from this
-            // module, so assigning it here would make the two lazy initialisers
-            // wait on each other.
+            // Bridges the circular auth dependency without constructing the
+            // Trakt repositories at process start. The bridge resolves them
+            // only if an actual Trakt request needs a token or refresh.
             module.traktTokens = object : TraktTokens {
                 override fun accessToken(): String = traktAuth.accessToken()
                 override fun refreshed(expired: String): String? = traktAuth.refreshed(expired)
@@ -83,23 +82,18 @@ class DataGraph(context: Context) {
     val traktAuth by lazy { TraktAuthRepository(network.traktAuth, network.trakt, traktTokenStore) }
     val simklAuth by lazy { SimklAuthRepository(network.simkl, simklTokenStore) }
 
-
-    val auth by lazy {
-        AuthRepository(
-            apiProvider = { network.mdblist },
-            syncApiProvider = { network.sync },
-            session = session,
-            syncStore = syncStore,
-            stremioAccountStore = stremioAccountStore,
-            databaseProvider = { database },
-        )
-    }
+    val auth by lazy { AuthRepository(
+        apiProvider = { network.mdblist },
+        syncApiProvider = { network.sync },
+        session = session,
+        syncStore = syncStore,
+        stremioAccountStore = stremioAccountStore,
+        databaseProvider = { database },
+        traffic = network.catalogTraffic,
+    ) }
     val lists by lazy { ListsRepository(network.mdblist, session, database) }
     val addons: AddonsRepository by lazy {
         AddonsRepository(network.stremio, network.stremioInstall, database, session, lists).also {
-            // Wired here rather than passed to the constructor: the pusher is
-            // built on top of `addons`, not underneath it. See
-            // `AddonsRepository.onLocalChange`.
             it.onLocalChange = { firebaseSync.pushIfEnabled() }
         }
     }
@@ -110,15 +104,19 @@ class DataGraph(context: Context) {
         lists,
         scope,
     ) }
-    val media by lazy { MediaRepository(
-        network.tmdb,
-        network.mdblist,
-        network.omdb,
-        network.fanartTv,
-        network.trakt,
-        session,
-        database,
-    ) }
+    val media by lazy {
+        MediaRepository(
+            network.tmdb,
+            network.mdblist,
+            network.omdb,
+            network.fanartTv,
+            network.trakt,
+            session,
+            database,
+            scope,
+            network.catalogTraffic,
+        )
+    }
 
     /**
      * The two answers to "where does this account's library live". Both are
@@ -145,6 +143,7 @@ class DataGraph(context: Context) {
     val streams by lazy { StreamsRepository(
         network.stremio, addons, network.addonClient, network.openSubtitles, network.wyzie,
     ) }
+    val skipSegments by lazy { SkipSegmentsRepository(network.introDb) }
     val library by lazy { LibraryRepository(
         mdblist = MdblistLibrarySource(network.mdblist, session),
         trakt = TraktLibrarySource(network.trakt, traktTokenStore),
@@ -163,10 +162,14 @@ class DataGraph(context: Context) {
     val firebaseSync: FirebaseSyncRepository by lazy {
         FirebaseSyncRepository(network.sync, syncStore, auth, addons, scope)
     }
-
     val wikipedia by lazy { WikipediaRepository(network.wikipedia, network.tmdb, uiPreferences.language) }
     val trailers by lazy { TrailerRepository(network.imdb) }
-    val recommendations by lazy { RecommendationsRepository(network.mdblist, network.tmdb, media, session) }
+    val recommendations by lazy {
+        RecommendationsRepository(
+            network.mdblist, network.tmdb, media, session,
+            appContext.getSharedPreferences("recommendation-cache", Context.MODE_PRIVATE),
+        )
+    }
 
     val scheduler by lazy { MetadataScheduler(appContext) }
     val prefetcher by lazy { MetadataPrefetcher(media, scope) }

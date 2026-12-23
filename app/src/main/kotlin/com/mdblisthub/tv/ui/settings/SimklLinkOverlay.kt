@@ -17,18 +17,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.mdblisthub.tv.core.data.repository.SimklLinkState
 import com.mdblisthub.tv.R
+import com.mdblisthub.tv.core.ui.component.HubDialog
 import com.mdblisthub.tv.core.ui.theme.HubColors
 import com.mdblisthub.tv.ui.component.HubButton
 
 @Composable
 fun SimklLinkOverlay(state: SimklLinkState, onRetry: () -> Unit, onDismiss: () -> Unit) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    HubDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .9f)).padding(24.dp), Alignment.Center) {
             Column(
                 Modifier.widthIn(max = 460.dp).background(HubColors.Surface, RoundedCornerShape(16.dp)).padding(28.dp),

@@ -26,6 +26,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.staticCompositionLocalOf
+import kotlinx.coroutines.flow.Flow
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -126,23 +129,51 @@ fun PosterCard(
         animationSpec = posterFocusTween(),
         label = "poster-title-color",
     )
-    val displayTitle = if (HubColors.isPrimefly && item.year != null &&
-        !item.title.endsWith("(${item.year})")
-    ) {
-        "${item.title} (${item.year})"
+    val cardArtworkLoader = LocalCardArtworkLoader.current
+    // Every theme reads this now: besides Primefly's landscape art it carries
+    // the title and poster in the interface language (English as fallback),
+    // which lists and addons almost always hand out in English only. Each
+    // card subscribes to its own slot alone — see `HubNavHost`.
+    val resolvedArtwork = cardArtworkLoader.artworkFor(item)
+    val ratingFor = LocalPosterRating.current
+    val rating = if (ratingFor == null) {
+        remember(item.score) {
+            item.score?.takeIf { it > 0 }?.let { String.format(ScoreLocale, "%.1f", it / 10.0) }
+        }
     } else {
-        item.title
+        val ratingItem = item.copy(
+            tmdbId = resolvedArtwork?.tmdbId ?: item.tmdbId,
+            imdbId = resolvedArtwork?.imdbId ?: item.imdbId,
+            releaseDate = resolvedArtwork?.releaseDate ?: item.releaseDate,
+            status = resolvedArtwork?.status ?: item.status,
+            tmdbScore = resolvedArtwork?.tmdbScore ?: item.tmdbScore,
+        )
+        remember(ratingFor, ratingItem, focused) { ratingFor(ratingItem, focused) }
+            .collectAsState(initial = null).value
     }
-    val landscapeArtworkLoader = LocalLandscapeArtworkLoader.current
-    val resolvedArtwork = landscapeArtworkLoader.artworkFor(item)
 
     // LazyRow only composes the visible cards (plus its small layout buffer),
     // so composition is the precise signal to start every image on screen.
-    // Focus remains a navigation concern and no longer gates artwork.
-    LaunchedEffect(HubColors.isPrimefly, item.key, item.landscapeUrl) {
-        if (HubColors.isPrimefly && item.landscapeUrl == null && resolvedArtwork == null) {
-            landscapeArtworkLoader.request(item)
-        }
+    // Focus remains a navigation concern and no longer gates artwork. The
+    // loader drops repeats, and a title already in Room answers without a
+    // request.
+    LaunchedEffect(item.key, cardArtworkLoader) {
+        if (resolvedArtwork == null) cardArtworkLoader.request(item)
+    }
+
+    val baseTitle = resolvedArtwork?.title?.takeUnless { item.titleIsLabel } ?: item.title
+    // Primefly and Netflixy show
+    // the year — though not after an Up Next "Série • T2 E5" label, where it
+    // would read as the episode's. Elsewhere it stays only if the source's own
+    // name carried it, so swapping in the localized name never drops it.
+    val sourceHadYear = item.year != null && item.title.trimEnd().endsWith("(${item.year})")
+    val themeShowsYear = HubColors.isPrimefly || (HubColors.isNetflixLayout && !item.titleIsLabel)
+    val displayTitle = if ((themeShowsYear || sourceHadYear) && item.year != null &&
+        !baseTitle.endsWith("(${item.year})")
+    ) {
+        "$baseTitle (${item.year})"
+    } else {
+        baseTitle
     }
 
     LaunchedEffect(focused) {
@@ -156,7 +187,7 @@ fun PosterCard(
             ?: resolvedArtwork?.backdropUrl
             ?: item.backdropUrl
     } else {
-        item.posterUrl
+        resolvedArtwork?.posterUrl ?: item.posterUrl
     }
 
     // Only tracked for the long-press hand-off below; a card with no
@@ -262,7 +293,7 @@ fun PosterCard(
             }
 
             val watched = progressPercent?.coerceIn(0f, 100f)?.takeIf { it > 0f }
-            item.score?.takeIf { it > 0 }?.let { score ->
+            rating?.let { score ->
                 ScoreBadge(
                     score = score,
                     modifier = Modifier.align(Alignment.BottomStart).padding(
@@ -375,10 +406,12 @@ private fun Modifier.posterFocusDepth(
  * Hoisted out of [ScoreBadge]: `forLanguageTag` parses the tag every call, and
  * the badge is drawn once per visible card in every row on the home screen.
  */
+val LocalPosterRating = staticCompositionLocalOf<((MediaItem, Boolean) -> Flow<String?>)?> { null }
+
 private val ScoreLocale: java.util.Locale = java.util.Locale.forLanguageTag("pt-BR")
 
 @Composable
-private fun ScoreBadge(score: Int, modifier: Modifier = Modifier) {
+private fun ScoreBadge(score: String, modifier: Modifier = Modifier) {
     val cornerRadius = if (HubColors.isCyberpunk) 0.dp else HubTokens.Radius.sm
     Box(
         modifier
@@ -392,7 +425,7 @@ private fun ScoreBadge(score: Int, modifier: Modifier = Modifier) {
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = remember(score) { String.format(ScoreLocale, "%.1f", score / 10.0) },
+            text = score,
             style = MaterialTheme.typography.labelSmall,
             color = HubColors.Imdb,
         )

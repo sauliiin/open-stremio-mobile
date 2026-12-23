@@ -3,7 +3,6 @@ package com.mdblisthub.tv.core.network
 import android.content.Context
 import kotlinx.serialization.json.Json
 import okhttp3.Cache
-import okhttp3.CacheControl
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
@@ -83,6 +82,9 @@ object HttpClients {
             .callTimeout(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .addInterceptor(UserAgentInterceptor)
+            // On the base client so every client derived from it — Trakt's
+            // and Simkl's included — reports its writes too.
+            .addInterceptor(AccountWriteInterceptor)
             // Response-side, so it rewrites what gets *stored*: TMDB and
             // mdblist both answer `no-cache`, which would make the disk cache
             // above inert. Room is still the source of truth — this layer is
@@ -186,8 +188,11 @@ object HttpClients {
      * Nothing is lost: the bytes still come off Coil's cache on the next
      * launch, which is the layer that was serving them anyway.
      */
-    fun images(base: OkHttpClient): OkHttpClient = base.newBuilder()
+    fun images(base: OkHttpClient, traffic: CatalogTraffic): OkHttpClient = base.newBuilder()
         .cache(null)
+        .dispatcher(Dispatcher(base.dispatcher.executorService).apply { maxRequestsPerHost = 24 })
+        .addInterceptor(traffic.guard(24))
+        .addNetworkInterceptor(traffic.count)
         .build()
 
     /**
@@ -237,7 +242,4 @@ object HttpClients {
         .cache(null)
         .addInterceptor(SimklHeadersInterceptor(token))
         .build()
-
-    /** Never serve a stale answer for something the user just asked to refresh. */
-    val NO_CACHE: CacheControl = CacheControl.Builder().noCache().noStore().build()
 }

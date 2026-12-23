@@ -45,6 +45,13 @@ object CoreText {
             else -> "Anonymous"
         }
 
+    /** "T1E2" where seasons are *temporadas*, "S1E2" elsewhere. */
+    fun episodeCode(season: Int, episode: Int, languageTag: String): String {
+        val language = languageTag.substringBefore('-').lowercase(Locale.ROOT)
+        val prefix = if (language == "pt" || language == "es") "T" else "S"
+        return "$prefix${season}E$episode"
+    }
+
     /** Rotten Tomatoes' audience score, as opposed to the critics' one. */
     val audienceScore: String
         get() = when {

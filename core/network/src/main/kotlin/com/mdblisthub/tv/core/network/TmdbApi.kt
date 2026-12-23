@@ -4,12 +4,22 @@ import com.mdblisthub.tv.core.network.dto.TmdbDetailDto
 import com.mdblisthub.tv.core.network.dto.TmdbPageDto
 import com.mdblisthub.tv.core.network.dto.TmdbPersonDto
 import com.mdblisthub.tv.core.network.dto.TmdbSeasonDto
+import com.mdblisthub.tv.core.network.dto.TmdbReviewsDto
+import retrofit2.http.Headers
 import com.mdblisthub.tv.core.network.dto.TmdbFindDto
 import retrofit2.http.GET
 import retrofit2.http.Path
 import retrofit2.http.Query
 
 interface TmdbApi {
+
+    @GET("{type}/{id}/reviews")
+    suspend fun reviews(
+        @Path("type") type: String,
+        @Path("id") id: Int,
+        @Query("api_key") apiKey: String,
+        @Query("language") language: String,
+    ): TmdbReviewsDto
 
     /**
      * One request for the whole detail screen. `append_to_response` is what
@@ -28,6 +38,7 @@ interface TmdbApi {
         @Query("include_video_language") videoLanguage: String,
     ): TmdbDetailDto
 
+    @Headers("Cache-Control: max-age=43200")
     @GET("tv/{id}/season/{season}")
     suspend fun season(
         @Path("id") tmdbId: Int,
@@ -37,6 +48,7 @@ interface TmdbApi {
     ): TmdbSeasonDto
 
     /** Titles TMDB pairs with this one — the "porque você assistiu" rows. */
+    @Headers("Cache-Control: max-age=43200")
     @GET("{type}/{id}/recommendations")
     suspend fun recommendations(
         @Path("type") type: String,
@@ -56,6 +68,7 @@ interface TmdbApi {
      * endpoint's weaker half, whereas this is a first page of comparable
      * standing.
      */
+    @Headers("Cache-Control: max-age=43200")
     @GET("{type}/{id}/similar")
     suspend fun similar(
         @Path("type") type: String,
@@ -121,11 +134,21 @@ interface TmdbApi {
     ): TmdbPageDto
 
     companion object {
+        /**
+         * `translations` is what gives the title its English fallback: TMDB's
+         * own `title` falls back to the original-language name, which for an
+         * untranslated Japanese or Korean title is a script the viewer may not
+         * read at all.
+         */
         const val DETAIL_APPEND =
-            "credits,aggregate_credits,external_ids,videos,recommendations,images,content_ratings,release_dates,reviews"
+            "credits,aggregate_credits,external_ids,videos,recommendations,images,content_ratings,release_dates,reviews,translations"
 
-        /** `null` is TMDB's spelling for "artwork with no text on it". */
-        const val IMAGE_LANGUAGES = "pt,en,null"
+        /**
+         * The interface language, English, and `null` — TMDB's spelling for
+         * "artwork with no text on it". Follows [ApiConfig.LANGUAGE], so a
+         * Spanish or French interface is actually offered its own artwork.
+         */
+        fun imageLanguages(): String = (ApiConfig.artworkLanguages() + "null").joinToString(",")
 
         const val VIDEO_LANGUAGES = "pt,en,null"
     }

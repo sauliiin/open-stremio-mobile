@@ -20,12 +20,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.mdblisthub.tv.R
+import com.mdblisthub.tv.core.ui.component.HubDialog
 import com.mdblisthub.tv.core.ui.theme.HubColors
 import com.mdblisthub.tv.ui.component.HubButton
 
@@ -34,7 +34,7 @@ fun AppUpdateOverlay(manager: AppUpdateManager) {
     val state by manager.state.collectAsStateWithLifecycle()
     if (state is UpdateUiState.Hidden) return
 
-    Dialog(
+    HubDialog(
         onDismissRequest = manager::dismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
@@ -187,6 +187,7 @@ private fun UpdateFailureReason.detail(): String? = when (this) {
     is UpdateFailureReason.UnexpectedHttpStatus -> stringResource(R.string.update_error_http_status, code)
     UpdateFailureReason.EmptyDownload -> stringResource(R.string.update_error_empty)
     UpdateFailureReason.ChecksumMismatch -> stringResource(R.string.update_error_checksum)
+    UpdateFailureReason.MissingChecksum -> stringResource(R.string.update_error_no_checksum)
     UpdateFailureReason.CouldNotFinalize -> stringResource(R.string.update_error_finalize)
     UpdateFailureReason.Unknown -> null
 }

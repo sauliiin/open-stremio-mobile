@@ -49,6 +49,7 @@ O OmniStream organiza sua biblioteca, metadados, avaliações, legendas e progre
 - **Biblioteca cache-first:** o Room entrega conteúdo imediatamente e os workers atualizam listas, metadados, imagens e progresso em segundo plano.
 - **Addons flexíveis:** importe sua conta Stremio, adicione manifests manualmente, sincronize entre aparelhos ou transforme listas MDBList em addons locais.
 - **Player resiliente:** Media3/ExoPlayer testa fontes em sequência, faz fallback automático e permite seleção manual quando você quiser.
+- **Pular abertura, resumo e créditos:** em séries, um botão aparece no trecho certo, com tempos da comunidade [IntroDB](https://introdb.app). Dá para desligar em **Configurações → Reprodução**.
 - **Tudo em um só lugar:** avaliações de múltiplos serviços, temporadas, episódios, elenco, legendas, reprodução offline e integração com Trakt.
 - **Identidade personalizável:** temas Normal, Cyberpunk, Netflixy e Primefly, com interface em português, inglês e espanhol.
 
@@ -109,6 +110,8 @@ O app também é independente do projeto irmão para Android TV: os dois possuem
 <summary><strong>Player, cache e tarefas em segundo plano</strong></summary>
 
 Ao iniciar uma reprodução, o app consulta os addons instalados em paralelo e encaminha as fontes ao [`PlaybackController`](player/src/main/kotlin/com/mdblisthub/tv/player/PlaybackController.kt). Uma fonte só é considerada válida quando o Media3 chega a `STATE_READY`; falhas avançam automaticamente para a próxima opção.
+
+Se o áudio DTS-HD ficar mudo em um receptor ou dock HDMI, ative **Sempre converter DTS-HD para PCM** em **Configurações → Reprodução**.
 
 O Room mantém cards e detalhes em tabelas separadas para que sincronizações grandes não invalidem metadados caros. `ListSyncWorker`, `MetadataWorker`, `ArtworkWorker`, `ResumeSyncWorker` e `CachePruneWorker` mantêm os dados atualizados sem colocar a rede no caminho crítico da interface.
 

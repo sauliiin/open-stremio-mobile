@@ -31,7 +31,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
 import androidx.tv.material3.MaterialTheme
@@ -39,6 +38,7 @@ import androidx.tv.material3.Text
 import com.mdblisthub.tv.R
 import com.mdblisthub.tv.core.model.TraktLinkFailure
 import com.mdblisthub.tv.core.model.TraktLinkState
+import com.mdblisthub.tv.core.ui.component.HubDialog
 import com.mdblisthub.tv.core.ui.component.HubGlassCard
 import com.mdblisthub.tv.core.ui.theme.HubColors
 import com.mdblisthub.tv.core.ui.theme.HubTokens
@@ -61,7 +61,7 @@ fun TraktLinkOverlay(
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    Dialog(
+    HubDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {

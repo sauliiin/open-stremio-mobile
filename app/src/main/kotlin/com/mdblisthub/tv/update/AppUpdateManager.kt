@@ -9,6 +9,7 @@ import androidx.core.content.FileProvider
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -66,6 +67,7 @@ sealed interface UpdateFailureReason {
     data class UnexpectedHttpStatus(val code: Int) : UpdateFailureReason
     data object EmptyDownload : UpdateFailureReason
     data object ChecksumMismatch : UpdateFailureReason
+    data object MissingChecksum : UpdateFailureReason
     data object CouldNotFinalize : UpdateFailureReason
     data object Unknown : UpdateFailureReason
 }
@@ -81,6 +83,13 @@ private fun failUpdate(reason: UpdateFailureReason): Nothing = throw UpdateFaile
  * prereleases. An update is offered only when its numeric version is newer
  * than the installed one; rebuilding or replacing an asset under the same
  * version must not repeatedly prompt users who already have that version.
+ *
+ * The REST API allows only 60 anonymous requests an hour *per public IP*, and
+ * a phone on mobile data shares its IP with strangers behind carrier NAT.
+ * Once that budget is spent the API answers 403 and a published release stays
+ * invisible, so [fetchLatestRelease] falls back to the release pages on
+ * github.com itself, which carry no such limit and still list every asset's
+ * SHA-256.
  */
 class AppUpdateManager(
     private val activity: Activity,
@@ -163,6 +172,12 @@ class AppUpdateManager(
 
     fun openInstallPermissionSettings() {
         val release = pendingRelease ?: return
+        // Before Android 8 there is no per-app permission screen to open.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            waitingForInstallPermission = false
+            pendingFile?.let { launchPackageInstaller(it, release) }
+            return
+        }
         waitingForInstallPermission = true
         _state.value = UpdateUiState.AwaitingInstallPermission(release)
         runCatching {
@@ -224,7 +239,14 @@ class AppUpdateManager(
         }
     }
 
-    private fun fetchLatestRelease(): ReleaseInfo {
+    private fun fetchLatestRelease(): ReleaseInfo =
+        runCatching { fetchLatestReleaseFromApi() }.getOrElse { apiError ->
+            runCatching { fetchLatestReleaseFromWeb() }.getOrElse { webError ->
+                throw apiError.apply { addSuppressed(webError) }
+            }
+        }
+
+    private fun fetchLatestReleaseFromApi(): ReleaseInfo {
         val endpoint = "https://api.github.com/repos/$repository/releases/latest"
         val connection = openConnection(endpoint).apply {
             setRequestProperty("Accept", "application/vnd.github+json")
@@ -259,8 +281,66 @@ class AppUpdateManager(
         }
     }
 
+    /**
+     * The same answer, read from the pages a browser would see.
+     *
+     * `releases/latest` redirects to the newest stable release's tag — drafts
+     * and prereleases excluded, exactly like the API — and `expanded_assets`
+     * is the fragment the release page lazy-loads its file list from, digests
+     * included. The notes come from the release page itself, best effort: a
+     * release is still worth announcing without them.
+     */
+    private fun fetchLatestReleaseFromWeb(): ReleaseInfo {
+        val latestUrl = "$GITHUB_WEB/$repository/releases/latest"
+        val redirect = openConnection(latestUrl).apply {
+            instanceFollowRedirects = false
+            setRequestProperty("User-Agent", "Open-Stremio-Updater")
+        }
+        val pageUrl = try {
+            require(redirect.responseCode in 300..399) {
+                "github.com returned HTTP ${redirect.responseCode} for the latest release"
+            }
+            requireNotNull(redirect.getHeaderField("Location")) { "Latest release redirect has no target" }
+        } finally {
+            redirect.disconnect()
+        }
+        val tag = requireNotNull(releaseTagFromUrl(pageUrl)) { "Unrecognised release URL: $pageUrl" }
+
+        val assetsUrl = "$GITHUB_WEB/$repository/releases/expanded_assets/${Uri.encode(tag)}"
+        val connection = openConnection(assetsUrl).apply {
+            setRequestProperty("Accept", "text/html")
+            setRequestProperty("User-Agent", "Open-Stremio-Updater")
+        }
+        return try {
+            require(connection.responseCode in 200..299) {
+                "github.com returned HTTP ${connection.responseCode} for the release assets"
+            }
+            val html = connection.inputStream.bufferedReader().use { it.readText() }
+            val assets = parseReleaseAssetsHtml(html)
+            require(assets.isNotEmpty()) { "Latest release has no APK" }
+            ReleaseInfo(tag = tag, pageUrl = pageUrl, assets = assets, notes = fetchReleaseNotesFromWeb(pageUrl))
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun fetchReleaseNotesFromWeb(pageUrl: String): String? = runCatching {
+        val connection = openConnection(pageUrl).apply {
+            setRequestProperty("Accept", "text/html")
+            setRequestProperty("User-Agent", "Open-Stremio-Updater")
+        }
+        try {
+            if (connection.responseCode !in 200..299) return@runCatching null
+            releaseNotesFromHtml(connection.inputStream.bufferedReader().use { it.readText() })
+        } finally {
+            connection.disconnect()
+        }
+    }.getOrNull()
+
     private suspend fun download(release: ReleaseInfo, asset: ReleaseAsset): File {
         if (!asset.downloadUrl.startsWith("https://")) failUpdate(UpdateFailureReason.InsecureDownload)
+        // Asked before the download, so a refusal costs no mobile data.
+        val expectedDigest = asset.sha256 ?: failUpdate(UpdateFailureReason.MissingChecksum)
         updateDirectory.mkdirs()
         val safeTag = release.tag.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val destination = File(updateDirectory, "open-stremio-$safeTag.apk")
@@ -294,10 +374,8 @@ class AppUpdateManager(
                 }
             }
             if (downloaded <= 0L) failUpdate(UpdateFailureReason.EmptyDownload)
-            asset.sha256?.let { expected ->
-                if (!sha256(partial).equals(expected, ignoreCase = true)) {
-                    failUpdate(UpdateFailureReason.ChecksumMismatch)
-                }
+            if (!sha256(partial).equals(expectedDigest, ignoreCase = true)) {
+                failUpdate(UpdateFailureReason.ChecksumMismatch)
             }
             if (destination.exists()) destination.delete()
             if (!partial.renameTo(destination)) failUpdate(UpdateFailureReason.CouldNotFinalize)
@@ -316,6 +394,7 @@ class AppUpdateManager(
 
     private companion object {
         const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+        const val GITHUB_WEB = "https://github.com"
         const val NETWORK_TIMEOUT_MS = 20_000
         const val PROGRESS_STEP_BYTES = 128L * 1024L
     }
@@ -345,6 +424,92 @@ internal fun compareVersions(remote: String, local: String): Int? {
 
 internal fun isNewerVersion(remote: String, local: String): Boolean =
     compareVersions(remote, local)?.let { it > 0 } ?: false
+
+/** The tag in a `…/releases/tag/<tag>` URL, as the latest-release redirect gives it. */
+internal fun releaseTagFromUrl(url: String): String? =
+    url.substringAfter("/releases/tag/", missingDelimiterValue = "")
+        .substringBefore('?')
+        .substringBefore('#')
+        .trimEnd('/')
+        .takeIf { it.isNotEmpty() }
+        ?.let(::percentDecode)
+
+/**
+ * The APKs in a release's `expanded_assets` fragment, each with the SHA-256
+ * GitHub shows beside it.
+ *
+ * Read one list item at a time so a digest can only ever be paired with the
+ * file in its own row. An asset whose digest isn't found is still listed —
+ * the update can be announced — but [AppUpdateManager.downloadAndInstall]
+ * refuses to install it unverified.
+ */
+internal fun parseReleaseAssetsHtml(html: String): List<ReleaseAsset> =
+    html.split("<li").mapNotNull { row ->
+        val href = Regex("""href="(/[^"]+/releases/download/[^"]+\.apk)"""", RegexOption.IGNORE_CASE)
+            .find(row)?.groupValues?.get(1) ?: return@mapNotNull null
+        ReleaseAsset(
+            name = percentDecode(href.substringAfterLast('/')),
+            downloadUrl = "https://github.com$href",
+            size = 0L,
+            sha256 = Regex("""sha256:([0-9a-fA-F]{64})""").find(row)?.groupValues?.get(1),
+        )
+    }.distinctBy { it.downloadUrl }
+
+/**
+ * The release notes on a release page, as the same plain text
+ * [formatReleaseNotes] makes of the Markdown: GitHub renders the body into
+ * the page's one `markdown-body` block, so that block is cut out (counting
+ * nested `div`s) and its list items become bullets.
+ */
+internal fun releaseNotesFromHtml(html: String): String? {
+    val marker = html.indexOf("markdown-body").takeIf { it >= 0 } ?: return null
+    val start = html.indexOf('>', marker).takeIf { it >= 0 }?.plus(1) ?: return null
+    val divTag = Regex("""<(/?)div\b""", RegexOption.IGNORE_CASE)
+    var depth = 1
+    var end = -1
+    for (match in divTag.findAll(html, start)) {
+        depth += if (match.groupValues[1].isEmpty()) 1 else -1
+        if (depth == 0) {
+            end = match.range.first
+            break
+        }
+    }
+    if (end < 0) return null
+    return html.substring(start, end)
+        .replace(Regex("""<li\b[^>]*>""", RegexOption.IGNORE_CASE), "\n• ")
+        .replace(Regex("""<(br|/p|/h[1-6]|/ul|/ol)\b[^>]*>""", RegexOption.IGNORE_CASE), "\n")
+        .replace(Regex("<[^>]+>"), "")
+        .let(::decodeHtmlEntities)
+        .lines()
+        .map(String::trim)
+        .filter(String::isNotEmpty)
+        .joinToString("\n")
+        .takeIf(String::isNotEmpty)
+}
+
+private fun decodeHtmlEntities(text: String): String =
+    Regex("""&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos|nbsp);""").replace(text) { match ->
+        when (val entity = match.groupValues[1]) {
+            "amp" -> "&"
+            "lt" -> "<"
+            "gt" -> ">"
+            "quot" -> "\""
+            "apos" -> "'"
+            "nbsp" -> " "
+            else -> {
+                val code = if (entity.startsWith("#x", ignoreCase = true)) {
+                    entity.substring(2).toIntOrNull(16)
+                } else {
+                    entity.substring(1).toIntOrNull()
+                }
+                code?.let { String(Character.toChars(it)) } ?: match.value
+            }
+        }
+    }
+
+/** Path-segment decoding: unlike form decoding, a literal `+` stays a `+`. */
+private fun percentDecode(value: String): String =
+    URLDecoder.decode(value.replace("+", "%2B"), Charsets.UTF_8.name())
 
 /** Turns the common GitHub Release Markdown into readable Compose text. */
 internal fun formatReleaseNotes(markdown: String?): String? = markdown

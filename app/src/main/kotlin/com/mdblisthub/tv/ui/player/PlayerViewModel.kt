@@ -8,14 +8,18 @@ import androidx.lifecycle.viewModelScope
 import com.mdblisthub.tv.core.data.DataGraph
 import com.mdblisthub.tv.core.data.mapper.Languages
 import com.mdblisthub.tv.core.data.mapper.SubtitleMatcher
+import com.mdblisthub.tv.core.model.CoreText
 import com.mdblisthub.tv.core.model.CastMember
 import com.mdblisthub.tv.core.model.Episode
+import com.mdblisthub.tv.core.model.LibraryBucket
 import com.mdblisthub.tv.core.model.MediaDetail
 import com.mdblisthub.tv.core.model.MediaItem
 import com.mdblisthub.tv.core.model.MediaType
 import com.mdblisthub.tv.core.model.PersonSummary
 import com.mdblisthub.tv.core.model.PlayableStream
+import com.mdblisthub.tv.core.model.PlaybackHint
 import com.mdblisthub.tv.core.model.ScrobbleTarget
+import com.mdblisthub.tv.core.model.SkipSegment
 import com.mdblisthub.tv.core.model.SubtitleOption
 import com.mdblisthub.tv.core.model.WikipediaLookup
 import com.mdblisthub.tv.player.NO_TRACK
@@ -53,6 +57,8 @@ data class PlayerUiState(
     val autoOfflineSelection: Boolean = false,
     /** The real metadata row that follows the episode currently playing. */
     val nextEpisode: NextEpisodeTarget? = null,
+    /** Intro/recap/credits that can be skipped, ordered by start; empty when unknown. */
+    val skipSegments: List<SkipSegment> = emptyList(),
 )
 
 data class NextEpisodeTarget(
@@ -207,18 +213,22 @@ class PlayerViewModel(
         // playback checks the durable index first and can therefore start in
         // airplane mode, before either an IMDb id or an addon is required.
         if (!downloadOffline) {
+            // Beside the start, never in front of it: the button is needed
+            // seconds into the episode at the earliest, the picture right
+            // away. Covers a downloaded episode too, when there is a network.
+            loadSkipSegments(imdbId)
+
             val offline = OfflineDownloads.completed(type, tmdbId, season, episode)
             if (offline != null) {
                 playingOfflineId = offline.metadata.id
                 _ui.update { it.copy(searching = false) }
+                val start = startingPoint(scrobbleTarget)
                 controller.playOffline(
                     offline,
-                    if (startFromBeginning) null else graph.playback.resumeFor(scrobbleTarget),
+                    start.resumeAt,
                     expectedRuntimeMinutes(cachedDetail, card),
-                    // Room, not the network — the note this app left itself
-                    // last time. Null on a first watch, and everything
-                    // downstream works without one.
-                    hint = if (startFromBeginning) null else graph.playback.hintFor(scrobbleTarget),
+                    hint = start.hint,
+                    alwaysDecodeDtsHd = graph.uiPreferences.alwaysDecodeDtsHd.first(),
                 )
                 return
             }
@@ -238,8 +248,6 @@ class PlayerViewModel(
             return
         }
 
-        val resumeAt = if (startFromBeginning) null else graph.playback.resumeFor(scrobbleTarget)
-        val hint = if (startFromBeginning) null else graph.playback.hintFor(scrobbleTarget)
         val runtimeMinutes = expectedRuntimeMinutes(cachedDetail, card)
 
         if (downloadOffline) {
@@ -247,18 +255,20 @@ class PlayerViewModel(
             return
         }
 
+        val start = startingPoint(scrobbleTarget)
         val candidates = graph.streams.candidates(type, stremioId, runtimeMinutes)
 
         _ui.update { it.copy(searching = false) }
         controller.play(
             candidates,
-            resumeAt,
+            start.resumeAt,
             runtimeMinutes,
             selectManually = manualSelect,
             // Manual selection uses the repository's normal fast discovery.
             // Sources that fail after being picked are removed immediately.
             validateSelectedSources = false,
-            hint = hint,
+            hint = start.hint,
+            alwaysDecodeDtsHd = graph.uiPreferences.alwaysDecodeDtsHd.first(),
         )
 
         // Subtitles are fetched after playback has been handed off: they take
@@ -266,6 +276,48 @@ class PlayerViewModel(
         viewModelScope.launch {
             val options = graph.streams.subtitles(type, stremioId)
             _ui.update { it.copy(subtitles = options) }
+        }
+    }
+
+    private class StartingPoint(val resumeAt: Float?, val hint: PlaybackHint?)
+
+    /** Where this playback opens: the saved position, or the start for a rewatch. */
+    private suspend fun startingPoint(target: ScrobbleTarget): StartingPoint {
+        if (startFromBeginning) return StartingPoint(resumeAt = null, hint = null)
+        val synced = graph.playback.resumeFor(target)
+        // Room, not the network — the note this app left itself last time.
+        // Null on a first watch, and everything downstream works without one.
+        val stored = graph.playback.hintFor(target)
+        // A film marked watched with no saved position, or one already past
+        // the credits threshold, is a rewatch: any position is from the last
+        // viewing, not this one. Below the threshold it is a rewatch the
+        // viewer paused, and resumes as usual. The release name is kept, so a
+        // rewatch still skips the cascade and hits the same disk cache.
+        val progress = listOfNotNull(synced, stored?.progressPercent).maxOrNull()
+        val rewatch = type == MediaType.MOVIE &&
+            (progress == null || progress > REWATCH_THRESHOLD_PERCENT) &&
+            graph.library.observeMembership(LibraryBucket.WATCHED, tmdbId).first()
+        return if (rewatch) {
+            StartingPoint(resumeAt = null, hint = stored?.copy(positionMs = 0))
+        } else {
+            StartingPoint(synced, stored)
+        }
+    }
+
+    /**
+     * Where this episode's intro, recap and credits are — see
+     * `SkipSegmentsRepository`. Episodes only: IntroDB's film timings are
+     * too sparse and too often wrong to put a button on.
+     */
+    private fun loadSkipSegments(imdbId: String?) {
+        val seasonNumber = season
+        val episodeNumber = episode
+        if (type != MediaType.SHOW || seasonNumber == null || episodeNumber == null) return
+        if (imdbId.isNullOrBlank()) return
+        viewModelScope.launch {
+            if (!graph.uiPreferences.skipSegmentsEnabled.first()) return@launch
+            val segments = graph.skipSegments.segmentsFor(imdbId, seasonNumber, episodeNumber)
+            if (segments.isNotEmpty()) _ui.update { it.copy(skipSegments = segments) }
         }
     }
 
@@ -347,7 +399,7 @@ class PlayerViewModel(
                 title = detail?.title ?: card?.title ?: it.title,
                 backdropUrl = detail?.backdropUrl ?: card?.backdropUrl ?: it.backdropUrl,
                 episodeLabel = if (type == MediaType.SHOW && season != null && episode != null) {
-                    "T${season}E$episode"
+                    CoreText.episodeCode(season, episode, graph.uiPreferences.startupLanguage())
                 } else {
                     (detail?.year ?: card?.year)?.toString() ?: it.episodeLabel
                 },
@@ -693,6 +745,9 @@ class PlayerViewModel(
  * write never competes with playback.
  */
 private const val HINT_SAVE_INTERVAL_MS = 30_000L
+
+/** Saved progress past which a watched film restarts instead of resuming. */
+private const val REWATCH_THRESHOLD_PERCENT = 90f
 
 internal fun nextEpisodeAfter(episodes: List<Episode>, currentEpisode: Int): Episode? =
     episodes

@@ -57,7 +57,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.util.lerp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.tv.material3.Icon
@@ -140,7 +139,7 @@ private val PosterOverlayCornerRadius = HubTokens.Radius.lg
 @Composable
 fun PosterActionOverlay() {
     val request = PosterActionOverlayHost.request ?: return
-    Dialog(
+    HubDialog(
         onDismissRequest = { PosterActionOverlayHost.dismiss() },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,

@@ -23,6 +23,7 @@ dependencies {
     implementation(projects.torrent)
     api(libs.work.runtime)
     api(libs.datastore.preferences)
+    implementation(libs.androidx.core.ktx)
     implementation(libs.serialization.json)
     implementation(libs.coroutines.android)
     implementation(platform(libs.firebase.bom))

@@ -53,6 +53,8 @@
     <string name="settings_section_player">Player</string>
     <string name="settings_audio_preferred_lang">Preferred Audio Track</string>
     <string name="settings_auto_play_next_episode">Play next episode automatically</string>
+    <string name="settings_skip_segments">Show Skip Intro button</string>
+    <string name="settings_always_decode_dts_hd">Always convert DTS-HD to PCM</string>
     <string name="lang_pt">Portuguese</string>
     <string name="lang_en">English</string>
     <string name="lang_es">Spanish</string>
@@ -62,7 +64,6 @@
     <string name="detail_select_source">Select Source</string>
     <string name="detail_episode_source_hint">Tap for details · hold for options</string>
     <string name="detail_episode_number">Season %1$d · Episode %2$d</string>
-    <string name="detail_episode_runtime">%1$d min</string>
     <string name="detail_episode_rating">Rating %1$.1f</string>
     <string name="detail_episode_no_overview">No synopsis is available for this episode.</string>
     <string name="detail_clear_progress">Clear Progress</string>
@@ -86,6 +87,10 @@
     <string name="detail_wikipedia_error">No biography found for %1$s</string>
     <string name="detail_seasons">Seasons</string>
     <string name="detail_season_number">S%1$d</string>
+    <plurals name="detail_season_count">
+        <item quantity="one">%1$d season</item>
+        <item quantity="other">%1$d seasons</item>
+    </plurals>
     <string name="detail_recommendations">Similar</string>
     <string name="detail_episodes">Episodes</string>
     <string name="detail_cast">Cast</string>
@@ -176,6 +181,9 @@
     <string name="home_type_show">Series</string>
     <string name="home_type_movie">Movie</string>
     <string name="home_minutes">%1$d min</string>
+    <string name="home_hours">%1$d h</string>
+    <string name="home_hours_minutes">%1$d h %2$d min</string>
+    <string name="home_episode_code">S%1$02dE%2$02d</string>
     <string name="home_exit_question">Sign out?</string>
     <string name="home_no_visible_rows">No rows are visible</string>
     <string name="home_no_lists">No lists available</string>
@@ -193,6 +201,9 @@
     <string name="player_failed_title">Could not play this</string>
     <string name="player_ended_title">The end</string>
     <string name="player_next_episode">Next Episode</string>
+    <string name="player_skip_intro">Skip Intro</string>
+    <string name="player_skip_recap">Skip Recap</string>
+    <string name="player_skip_credits">Skip Credits</string>
     <string name="player_stop_next_episode">Stop</string>
     <string name="player_play_next_episode">Play Next Episode</string>
     <string name="player_next_episode_number">Season %1$d · Episode %2$d</string>
@@ -337,6 +348,7 @@
     <string name="update_error_http_status">Download failed (HTTP %1$d).</string>
     <string name="update_error_empty">The downloaded file was empty.</string>
     <string name="update_error_checksum">The downloaded file failed verification.</string>
+    <string name="update_error_no_checksum">No published checksum to verify this APK against.</string>
     <string name="update_error_finalize">Could not finish installing the update.</string>
 
     <!-- Addons screen: descriptive copy that used to be hardcoded in Kotlin. -->

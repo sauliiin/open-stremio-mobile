@@ -110,6 +110,13 @@ object ApiConfig {
         private set
 
     /**
+     * IntroDB, the community index of where an episode's intro, recap and
+     * credits sit — what the player's "Skip intro" button reads. Reads are
+     * anonymous: no key, nothing to install.
+     */
+    const val INTRODB_BASE = "https://api.introdb.app/"
+
+    /**
      * Metadata language, with an English fallback wherever TMDB supports one.
      *
      * A `var`, deliberately, and the one piece of mutable state in this file.
@@ -127,6 +134,20 @@ object ApiConfig {
     var LANGUAGE: String = DEFAULT_LANGUAGE
 
     const val DEFAULT_LANGUAGE = "en-US"
+
+    /**
+     * ISO 639-1 codes the artwork and titles are chosen in, most preferred
+     * first: the interface language, then English as the fallback. Read per
+     * call, like [LANGUAGE], so a change in Settings applies to the very next
+     * request.
+     */
+    fun artworkLanguages(): List<String> =
+        listOf(LANGUAGE.substringBefore('-').lowercase(), FALLBACK_ARTWORK_LANGUAGE).distinct()
+
+    /** The region half of [LANGUAGE] (`BR` in `pt-BR`), or null when it has none. */
+    fun metadataRegion(): String? = LANGUAGE.substringAfter('-', "").uppercase().takeIf { it.isNotBlank() }
+
+    const val FALLBACK_ARTWORK_LANGUAGE = "en"
 
     /**
      * Turns an interface language tag into the region-qualified one TMDB

@@ -1,8 +1,10 @@
 package com.mdblisthub.tv.ui.home
 
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mdblisthub.tv.core.data.DataGraph
+import com.mdblisthub.tv.core.data.repository.ListsRepository.PageResult
 import com.mdblisthub.tv.core.model.MediaItem
 import com.mdblisthub.tv.core.model.AddonCatalog
 import com.mdblisthub.tv.core.model.AddonCatalogItem
@@ -13,6 +15,7 @@ import com.mdblisthub.tv.core.model.MdblistHomeFeed
 import com.mdblisthub.tv.core.model.RecommendationRow
 import com.mdblisthub.tv.core.model.ResumePoint
 import com.mdblisthub.tv.core.model.ScrobbleTarget
+import com.mdblisthub.tv.core.network.AccountWrites
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.CoroutineStart
@@ -30,9 +33,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal sealed interface HomeMediaRow {
     val position: Int
@@ -70,6 +75,7 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
     private val loadedCatalogs = mutableSetOf<String>()
     private val loadingMoreLists = mutableSetOf<Long>()
     private val exhaustedLists = mutableSetOf<Long>()
+    private val nextPageRetryAt = mutableMapOf<Long, Long>()
     private val moveMutex = Mutex()
     private var dynamicRefreshJob: Job? = null
     private var spotlightLoadJob: Job? = null
@@ -161,6 +167,7 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
         itemFlows.remove(list.id)
         loadingMoreLists.remove(list.id)
         exhaustedLists.remove(list.id)
+        nextPageRetryAt.remove(list.id)
         viewModelScope.launch { graph.lists.delete(list.id) }
     }
 
@@ -253,6 +260,26 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
     private val _focused = MutableStateFlow<MediaItem?>(null)
     val focused: StateFlow<MediaItem?> = _focused.asStateFlow()
 
+    /** The "Continuar assistindo" card behind [focused], when that is where it came from. */
+    private val _focusedResume = MutableStateFlow<ResumePoint?>(null)
+
+    /** The episode that card resumes, for the hero panel's date and number. */
+    val focusedEpisode: StateFlow<com.mdblisthub.tv.core.model.Episode?> = _focusedResume
+        .debounce { if (it == null) 0L else FANART_SETTLE_MS }
+        .flatMapLatest { point ->
+            val showId = point?.tmdbId
+            val season = point?.season
+            val number = point?.episode
+            if (showId == null || showId <= 0 || season == null || number == null) {
+                flowOf(null)
+            } else {
+                graph.media.observeEpisodes(showId, season)
+                    .map { episodes -> episodes.firstOrNull { it.episodeNumber == number } }
+            }
+        }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     /**
      * Drives the fanart specifically — separate from [focused] because a
      * list card only ever carries a poster, never a backdrop (mdblist's list
@@ -311,7 +338,11 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
     /** Trailer MP4 for the focused title, resolved only after a short dwell. */
     val focusedTrailerUrl: StateFlow<String?> = combine(
         graph.uiPreferences.autotrailer,
-        _focused,
+        // Resolving an addon card's TMDB id republishes the same title; that
+        // must not restart its dwell.
+        _focused.distinctUntilChanged { old, new ->
+            old?.imdbId != null && old.imdbId == new?.imdbId
+        },
     ) { enabled, item -> enabled to item }
         .flatMapLatest { (enabled, item) ->
             if (!enabled || item == null) {
@@ -363,7 +394,10 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
                 kotlinx.coroutines.flow.flow<com.mdblisthub.tv.core.model.MediaDetail?> {
                     emit(null)
                     kotlinx.coroutines.coroutineScope {
-                        launch { graph.media.ensureDetail(item.type, item.tmdbId) }
+                        launch {
+                            graph.media.ensureDetail(item.type, item.tmdbId)
+                            graph.media.refreshSpotlightRating(item)
+                        }
                         emitAll(graph.media.observeDetail(item.type, item.tmdbId))
                     }
                 }
@@ -371,12 +405,51 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    private var spotlightWarmJob: Job? = null
+
     fun selectSpotlight(index: Int) {
-        val items = _spotlight.value
-        if (index !in items.indices) return
+        if (index !in _spotlight.value.indices) return
         _spotlightIndex.value = index
-        val next = items[(index + 1) % items.size]
-        if (next.tmdbId > 0) graph.prefetcher.prefetch(next.type, next.tmdbId)
+        spotlightWarmJob?.cancel()
+        spotlightWarmJob = viewModelScope.launch {
+            // A quick run of swipes warms nothing on the way past.
+            delay(FANART_SETTLE_MS)
+            vetNextSpotlight(index)
+        }
+    }
+
+    /**
+     * Warms the slide after the one on screen, and drops it from the pool when
+     * its IMDb rating turns out to be below the bar — so neither the timer nor
+     * a swipe lands on it.
+     *
+     * The bar cannot be applied where the pool is built: it comes from TMDB's
+     * neighbour endpoints, which carry no IMDb figure, and asking for one per
+     * title would be a request for every title in a pool of dozens. Here it
+     * costs nothing extra, since the next slide's detail is fetched anyway.
+     */
+    private suspend fun vetNextSpotlight(index: Int) {
+        repeat(SPOTLIGHT_CANDIDATES) {
+            val next = _spotlight.value.getOrNull(index + 1)?.takeIf { it.tmdbId > 0 } ?: return
+            graph.media.ensureDetail(next.type, next.tmdbId)
+            if (meetsRatingBar(next)) return
+            _spotlight.update { items -> items - next }
+        }
+    }
+
+    /**
+     * Whether a title clears the IMDb bar for its own kind — 6 for a film, 7
+     * for a show — reading only what is already cached.
+     *
+     * Answers `true` for a title with no rating yet and for one that has no
+     * IMDb entry at all: this filters titles that are known bad, it does not
+     * demand proof of quality before anything may be shown.
+     */
+    private suspend fun meetsRatingBar(item: MediaItem): Boolean {
+        val imdb = graph.media.observeDetail(item.type, item.tmdbId).first()
+            ?.ratings?.firstOrNull { it.key == IMDB_RATING_KEY }?.score
+            ?: return true
+        return imdb >= if (item.type == MediaType.SHOW) SHOW_IMDB_BAR else MOVIE_IMDB_BAR
     }
 
     /** Loads the hero lazily, because Netflixy and Primefly do not render it. */
@@ -384,31 +457,70 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
         if (_spotlightLoaded.value || spotlightLoadJob?.isActive == true) return
         spotlightLoadJob = viewModelScope.launch {
             try {
-                _spotlight.value = graph.recommendations.spotlight()
+                val pool = graph.recommendations.spotlight()
+                _spotlight.value = pool.drop(openingIndex(pool))
                 _spotlightIndex.value = 0
-                _spotlight.value.firstOrNull()?.let { first ->
-                    graph.prefetcher.prefetch(first.type, first.tmdbId)
-                }
             } finally {
                 _spotlightLoaded.value = true
             }
         }
     }
 
+    /**
+     * Which title the hero opens on: the first of the leading few that clears
+     * the bar. Nothing in a pool this fresh has a rating yet, so this one slot
+     * — the most seen in the app — is resolved rather than guessed. Bounded in
+     * both titles and time, so a slow connection opens on the first one.
+     */
+    private suspend fun openingIndex(pool: List<MediaItem>): Int =
+        withTimeoutOrNull(SPOTLIGHT_OPENING_TIMEOUT_MS) {
+            pool.take(SPOTLIGHT_CANDIDATES).withIndex().firstOrNull { (_, item) ->
+                graph.media.ensureDetail(item.type, item.tmdbId)
+                meetsRatingBar(item)
+            }?.index
+        } ?: 0
+
+    private var lastDynamicRefreshNanos: Long? = null
+    private var refreshedAccountRevision = -1L
+    private var refreshedTrip = 0
+
     init {
         refreshDynamicRows()
-        viewModelScope.launch {
-            _becauseYouWatched.value = graph.recommendations.becauseYouWatched()
-        }
     }
 
-    /** Refreshes account activity whenever Home becomes visible again. */
-    fun refreshDynamicRows() {
+    /**
+     * Refreshes account activity when Home becomes visible again.
+     *
+     * Not on *every* return: opening a title and coming straight back used to
+     * re-read the list index, every feed, the resume points and the cloud
+     * addon list, and to download every visited addon catalog again — on
+     * mobile data, for an account nothing had happened to. A return within
+     * [DYNAMIC_REFRESH_MIN_INTERVAL_NANOS] of the last refresh is skipped,
+     * unless something says the rows may really have changed:
+     *
+     * - [trip] moved on, which the navigation host counts whenever the app
+     *   went to the background or the viewer went anywhere other than a title,
+     *   the search or another tab of this same screen — the player, Settings,
+     *   Addons, sign-in. A count rather than a flag because Home and Lists are
+     *   two of these view models, and each has its own refresh to catch up on;
+     * - this device wrote to the account since ([AccountWrites]);
+     * - the last refresh failed.
+     */
+    fun refreshDynamicRows(trip: Int = 0) {
+        val force = trip != refreshedTrip
+        refreshedTrip = trip
+        val accountRevision = AccountWrites.revision
+        val refreshedRecently = lastDynamicRefreshNanos
+            ?.let { System.nanoTime() - it < DYNAMIC_REFRESH_MIN_INTERVAL_NANOS } == true
+        if (!force && refreshedRecently && accountRevision == refreshedAccountRevision) return
+
         // A previously exhausted page may have gained items while Home was in
         // the background. It is allowed one new end-of-row probe on return.
         exhaustedLists.clear()
         refreshLoadedCatalogs(allAddonCatalogs.value)
         if (dynamicRefreshJob?.isActive == true) return
+        lastDynamicRefreshNanos = System.nanoTime()
+        refreshedAccountRevision = accountRevision
         dynamicRefreshJob = viewModelScope.launch {
             try {
                 kotlinx.coroutines.coroutineScope {
@@ -416,8 +528,16 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
                     // same single-flight refresh as the activity feeds makes a
                     // list created on MDBList appear as soon as Home resumes,
                     // without racing an identical startup request.
-                    launch { graph.lists.refreshLists(force = true) }
+                    launch {
+                        // The index stands in for "the network answered". A
+                        // phone that woke before its connection must not then
+                        // sit out the window with nothing loaded.
+                        if (graph.lists.refreshLists(force = true).isFailure) {
+                            lastDynamicRefreshNanos = null
+                        }
+                    }
                     launch { graph.homeFeeds.refresh() }
+                    launch { _becauseYouWatched.value = graph.recommendations.becauseYouWatched() }
                     launch { graph.playback.refreshResumePoints() }
                     launch { graph.library.refresh(com.mdblisthub.tv.core.model.LibraryBucket.WATCHED) }
                     // Addons installed on another device land here too, not
@@ -434,11 +554,37 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
         }
     }
 
-    fun onFocused(item: MediaItem) {
+    fun onFocused(item: MediaItem) = onFocused(item, resumePoint = null)
+
+    fun onFocused(item: MediaItem, resumePoint: ResumePoint?) {
+        _focusedResume.value = resumePoint
+        // The season is fetched once and cached; `ensureEpisodes` is a no-op
+        // afterwards, the same way `prefetch` below is for the detail row.
+        val showId = resumePoint?.tmdbId
+        val season = resumePoint?.season
+        if (showId != null && showId > 0 && season != null) {
+            viewModelScope.launch { graph.media.ensureEpisodes(showId, season) }
+        }
         _focused.value = item
         // Warming the detail on focus is what makes opening a title feel
-        // instant: by the time the user presses OK, it is already in Room.
-        if (item.tmdbId > 0) graph.prefetcher.prefetch(item.type, item.tmdbId)
+        // instant: by the time the user opens it, it is already in Room.
+        if (item.tmdbId > 0) {
+            graph.prefetcher.prefetch(item.type, item.tmdbId)
+        } else {
+            // Stremio add-on catalogues identify titles by IMDb ID, whereas
+            // the hero's clearlogo and synopsis cache is TMDB-keyed. Without
+            // this lookup the panel never got either piece of metadata.
+            val imdbId = item.imdbId ?: return
+            viewModelScope.launch {
+                graph.media.resolveImdb(item.type, imdbId).onSuccess { tmdbId ->
+                    // Another card may have been tapped while the lookup was
+                    // in flight; never replace it with a late result.
+                    if (_focused.value?.key != item.key) return@onSuccess
+                    _focused.value = item.copy(tmdbId = tmdbId)
+                    graph.prefetcher.prefetch(item.type, tmdbId)
+                }
+            }
+        }
     }
 
     fun itemsForCatalog(catalog: AddonCatalog): StateFlow<List<AddonCatalogItem>> =
@@ -490,13 +636,17 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
         viewModelScope.launch { graph.lists.refreshItems(listId) }
     }
 
-    fun loadMore(listId: Long) {
+    fun loadMore(listId: Long, loadedCount: Int) {
         if (listId in loadingMoreLists || listId in exhaustedLists) return
+        if (SystemClock.elapsedRealtime() < (nextPageRetryAt[listId] ?: 0L)) return
         loadingMoreLists += listId
         viewModelScope.launch {
             try {
-                graph.lists.loadMore(listId).onSuccess { loaded ->
-                    if (loaded == 0) exhaustedLists += listId
+                graph.lists.loadMore(listId, loadedCount).onSuccess { result ->
+                    if (result == PageResult.EXHAUSTED) exhaustedLists += listId
+                    nextPageRetryAt.remove(listId)
+                }.onFailure {
+                    nextPageRetryAt[listId] = SystemClock.elapsedRealtime() + LIST_PAGE_RETRY_DELAY_MS
                 }
             } finally {
                 loadingMoreLists -= listId
@@ -569,9 +719,34 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
          * fallback flashing first.
          */
         const val FANART_SETTLE_MS = 350L
+        /** A tap is already deliberate, so this is shorter than a remote's dwell. */
         const val TRAILER_DWELL_MS = 1_500L
     }
 
     private fun catalogCacheKey(catalog: AddonCatalog): String =
         "${catalog.addonBase.trimEnd('/')}\u0000${catalog.key}"
 }
+
+/** The key `RatingsMapper` files mdblist's IMDb figure under. */
+private const val IMDB_RATING_KEY = "imdb"
+
+/**
+ * The IMDb floor a hero title has to clear, on `RatingBadge.score`'s 0–100
+ * scale. Two numbers because the scales are not comparable: a show is graded
+ * on its whole run, so 6.5 is a middling show and a perfectly good film.
+ */
+private const val MOVIE_IMDB_BAR = 60
+private const val SHOW_IMDB_BAR = 70
+
+/** How many titles in a row the hero may reject before showing one anyway. */
+private const val SPOTLIGHT_CANDIDATES = 3
+private const val SPOTLIGHT_OPENING_TIMEOUT_MS = 4_000L
+
+/**
+ * How long a Home refresh stands for a plain return — from a title or the
+ * search. Short on purpose: it exists to absorb browsing (open, back, open,
+ * back), not to make the rows any less live than they were.
+ */
+private val DYNAMIC_REFRESH_MIN_INTERVAL_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(60)
+
+private const val LIST_PAGE_RETRY_DELAY_MS = 1_000L

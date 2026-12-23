@@ -40,6 +40,11 @@ fun ExoVideoSurface(
         factory = { context ->
             PlayerView(context).apply {
                 useController = false
+                // Letterbox/pillarbox bars must stay black whatever the theme.
+                // Under `RESIZE_MODE_FIT` the content frame shrinks to the
+                // video's own aspect ratio and the view paints nothing behind
+                // it, so the gap showed `PlayerScreen`'s tinted background.
+                setBackgroundColor(Color.BLACK)
                 // Keeps the last frame on screen when the player is reset,
                 // instead of dropping the shutter over it.
                 //

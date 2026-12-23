@@ -53,6 +53,8 @@
     <string name="settings_section_player">Lecteur</string>
     <string name="settings_audio_preferred_lang">Piste audio préférée</string>
     <string name="settings_auto_play_next_episode">Lire automatiquement l’épisode suivant</string>
+    <string name="settings_skip_segments">Afficher le bouton Passer l’intro</string>
+    <string name="settings_always_decode_dts_hd">Toujours convertir le DTS-HD en PCM</string>
     <string name="lang_pt">Portugais</string>
     <string name="lang_en">Anglais</string>
     <string name="lang_es">Espagnol</string>
@@ -62,7 +64,6 @@
     <string name="detail_select_source">Sélectionner la source</string>
     <string name="detail_episode_source_hint">Touchez pour les détails · maintenez pour les options</string>
     <string name="detail_episode_number">Saison %1$d · Épisode %2$d</string>
-    <string name="detail_episode_runtime">%1$d min</string>
     <string name="detail_episode_rating">Note %1$.1f</string>
     <string name="detail_episode_no_overview">Aucun synopsis disponible pour cet épisode.</string>
     <string name="detail_clear_progress">Effacer la progression</string>
@@ -86,6 +87,10 @@
     <string name="detail_wikipedia_error">Aucune biographie trouvée pour %1$s</string>
     <string name="detail_seasons">Saisons</string>
     <string name="detail_season_number">S%1$d</string>
+    <plurals name="detail_season_count">
+        <item quantity="one">%1$d saison</item>
+        <item quantity="other">%1$d saisons</item>
+    </plurals>
     <string name="detail_recommendations">Similaires</string>
     <string name="detail_episodes">Épisodes</string>
     <string name="detail_cast">Distribution</string>
@@ -176,6 +181,9 @@
     <string name="home_type_show">Série</string>
     <string name="home_type_movie">Film</string>
     <string name="home_minutes">%1$d min</string>
+    <string name="home_hours">%1$d h</string>
+    <string name="home_hours_minutes">%1$d h %2$d min</string>
+    <string name="home_episode_code">S%1$02dE%2$02d</string>
     <string name="home_exit_question">Se déconnecter ?</string>
     <string name="home_no_visible_rows">Aucune ligne visible</string>
     <string name="home_no_lists">Aucune liste disponible</string>
@@ -193,6 +201,9 @@
     <string name="player_failed_title">Lecture impossible</string>
     <string name="player_ended_title">Fin</string>
     <string name="player_next_episode">Épisode suivant</string>
+    <string name="player_skip_intro">Passer l’intro</string>
+    <string name="player_skip_recap">Passer le récap</string>
+    <string name="player_skip_credits">Passer le générique</string>
     <string name="player_stop_next_episode">Interrompre</string>
     <string name="player_play_next_episode">Lire l’épisode suivant</string>
     <string name="player_next_episode_number">Saison %1$d · Épisode %2$d</string>
@@ -345,6 +356,7 @@
     <string name="update_error_http_status">Échec du téléchargement (HTTP %1$d).</string>
     <string name="update_error_empty">Le fichier téléchargé était vide.</string>
     <string name="update_error_checksum">La vérification du fichier téléchargé a échoué.</string>
+    <string name="update_error_no_checksum">Cette version ne publie pas de code pour vérifier l’APK.</string>
     <string name="update_error_finalize">Impossible de terminer l’installation de la mise à jour.</string>
 
     <!-- Addons screen: descriptive copy that used to be hardcoded in Kotlin. -->

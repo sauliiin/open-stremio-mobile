@@ -1,21 +1,22 @@
 package com.mdblisthub.tv.core.network
 
+import com.mdblisthub.tv.core.network.dto.BucketPaginationDto
 import com.mdblisthub.tv.core.network.dto.BucketResponseDto
 import com.mdblisthub.tv.core.network.dto.LibraryWriteDto
 import com.mdblisthub.tv.core.network.dto.MdbInfoDto
 import com.mdblisthub.tv.core.network.dto.MdbItemDto
 import com.mdblisthub.tv.core.network.dto.MdbListDto
 import com.mdblisthub.tv.core.network.dto.MdbUserDto
-import com.mdblisthub.tv.core.network.dto.MdblistDroppedWriteDto
 import com.mdblisthub.tv.core.network.dto.MdblistDroppedResponseDto
+import com.mdblisthub.tv.core.network.dto.MdblistDroppedWriteDto
 import com.mdblisthub.tv.core.network.dto.PlaybackSessionDto
 import com.mdblisthub.tv.core.network.dto.UpNextResponseDto
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.http.Body
-import retrofit2.http.FieldMap
-import retrofit2.http.FormUrlEncoded
 import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.POST
@@ -32,10 +33,24 @@ import retrofit2.http.Url
  * client has no such rule, so the proxy the web app needs simply does not
  * exist in this one.
  */
+@Serializable
+data class MdbRatingRequest(val ids: List<String>, val provider: String = "tmdb")
+
 interface MdblistApi {
 
+    @POST("rating/{type}/imdb")
+    suspend fun imdbRatings(
+        @Path("type") type: String,
+        @Query("apikey") apiKey: String,
+        @Body request: MdbRatingRequest,
+    ): JsonElement
+
+
     @GET("user")
-    suspend fun user(@Query("apikey") apiKey: String): MdbUserDto
+    suspend fun user(
+        @Query("apikey") apiKey: String,
+        @Header("Cache-Control") cacheControl: String? = null,
+    ): MdbUserDto
 
     @GET("lists/user")
     suspend fun lists(
@@ -64,12 +79,19 @@ interface MdblistApi {
         @Query("append_to_response") append: String,
     ): MdbInfoDto
 
+    /**
+     * One page of a library bucket.
+     *
+     * [cursor] is null for the first page and [BucketPaginationDto.nextCursor]
+     * thereafter. Callers want `wholeBucket`, not this — a single page is
+     * almost never the answer to "what has this account watched".
+     */
     @GET
     suspend fun bucket(
         @Url url: String,
         @Query("apikey") apiKey: String,
-        @Query("limit") limit: Int = 1_000,
-        @Query("cursor") cursor: String? = null,
+        @Query("limit") limit: Int,
+        @Query("cursor") cursor: String?,
     ): BucketResponseDto
 
     @POST

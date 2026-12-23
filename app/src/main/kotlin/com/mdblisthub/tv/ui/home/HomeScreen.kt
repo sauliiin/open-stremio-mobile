@@ -3,6 +3,7 @@ package com.mdblisthub.tv.ui.home
 import android.content.res.Configuration
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalConfiguration
+import com.mdblisthub.tv.core.ui.component.HubDialog
 import kotlinx.coroutines.isActive
 import androidx.compose.foundation.verticalScroll
 
@@ -15,6 +16,8 @@ import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -55,7 +58,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
@@ -66,6 +68,7 @@ import androidx.tv.material3.Text
 import androidx.compose.ui.res.stringResource
 import com.mdblisthub.tv.R
 import com.mdblisthub.tv.core.data.DataGraph
+import com.mdblisthub.tv.core.model.Episode
 import com.mdblisthub.tv.core.model.MediaItem
 import com.mdblisthub.tv.core.model.MediaType
 import com.mdblisthub.tv.core.model.MediaList
@@ -77,6 +80,7 @@ import com.mdblisthub.tv.core.model.ResumePoint
 import com.mdblisthub.tv.core.ui.component.FanartBackdrop
 import com.mdblisthub.tv.core.ui.component.HubGlassCard
 import com.mdblisthub.tv.core.ui.component.HubSkeletonBlock
+import com.mdblisthub.tv.core.ui.component.LocalPosterRating
 import com.mdblisthub.tv.core.ui.component.MediaRow
 import com.mdblisthub.tv.core.ui.component.PosterActionOverlayHost
 import com.mdblisthub.tv.core.ui.component.PosterCardAnchor
@@ -90,6 +94,9 @@ import com.mdblisthub.tv.core.model.HubThemeVariant
 import coil3.compose.AsyncImage
 import com.mdblisthub.tv.ui.component.AnimatedBrandTitle
 import com.mdblisthub.tv.ui.component.HubButton
+import com.mdblisthub.tv.ui.component.formatAirDate
+import com.mdblisthub.tv.ui.component.formatReleaseDate
+import com.mdblisthub.tv.ui.component.runtimeLabel
 import com.mdblisthub.tv.ui.hubViewModel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -190,6 +197,8 @@ fun HomeScreen(
     onPlay: (MediaItem, Int?, Int?) -> Unit,
     onChooseSource: (MediaItem, Int?, Int?) -> Unit,
     initialEditMode: Boolean = false,
+    /** How many times the viewer has been somewhere the rows may have changed. */
+    tripsAway: () -> Int = { 0 },
 ) {
     val viewModel = hubViewModel { HomeViewModel(graph) }
     val lists by viewModel.lists.collectAsStateWithLifecycle()
@@ -270,7 +279,7 @@ fun HomeScreen(
     DisposableEffect(lifecycleOwner, viewModel, themeVariant) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshDynamicRows()
+                viewModel.refreshDynamicRows(tripsAway())
                 if (isSpotlightTheme) initialSpotlightFocusPending = true
             }
         }
@@ -437,7 +446,7 @@ fun HomeScreen(
     val onInitialSpotlightFocusHandled = { initialSpotlightFocusPending = false }
 
     renameTarget?.let { target ->
-        Dialog(onDismissRequest = { renameTarget = null }) {
+        HubDialog(onDismissRequest = { renameTarget = null }) {
             HubGlassCard(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -488,7 +497,7 @@ fun HomeScreen(
     }
 
     deleteTarget?.let { target ->
-        Dialog(onDismissRequest = { deleteTarget = null }) {
+        HubDialog(onDismissRequest = { deleteTarget = null }) {
             HubGlassCard(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -688,7 +697,10 @@ fun HomeScreen(
                     }
                 }
 
-                CompositionLocalProvider(LocalBringIntoViewSpec provides rowPivotScroll) {
+                CompositionLocalProvider(
+                    LocalBringIntoViewSpec provides rowPivotScroll,
+                    LocalPosterRating provides remember(graph) { graph.media::observeHomeRating },
+                ) {
                     LazyColumn(
                         state = homeListState,
                         modifier = Modifier.fillMaxWidth().weight(1f),
@@ -738,7 +750,9 @@ fun HomeScreen(
                             // indices (see their construction above), so only
                             // the position — not the card's own equality —
                             // can say correctly which point this was.
-                            onItemFocused = viewModel::onFocused,
+                            onItemFocusedIndexed = { index, item ->
+                                viewModel.onFocused(item, resumePoints.getOrNull(index))
+                            },
                             key = { index, item -> resumePoints.getOrNull(index)?.key ?: item.key },
                             onItemClickIndexedWithAnchor = { index, _, anchor ->
                                 val point = resumePoints.getOrNull(index)
@@ -842,7 +856,7 @@ fun HomeScreen(
                                     showOptions(HomeOptionTarget(item), anchor)
                                 },
                                 onItemFocused = viewModel::onFocused,
-                                onReachedEnd = { viewModel.loadMore(list.id) },
+                                onLoadMore = { count -> viewModel.loadMore(list.id, count) },
                                 isWatched = { _, item -> watchedIds.contains(item.tmdbId) },
                                 requestInitialFocus = requestInitialFocus,
                                 onInitialFocusHandled = onInitialSpotlightFocusHandled,
@@ -1111,7 +1125,7 @@ private fun ListRow(
     onItemLongClick: (MediaItem, PosterCardAnchor) -> Unit,
     onItemFocused: (MediaItem) -> Unit,
     isWatched: ((Int, MediaItem) -> Boolean)? = null,
-    onReachedEnd: () -> Unit,
+    onLoadMore: (Int) -> Unit,
     requestInitialFocus: Boolean = false,
     onInitialFocusHandled: () -> Unit = {},
 ) {
@@ -1135,7 +1149,9 @@ private fun ListRow(
         onItemLongClickIndexed = { _, item, anchor -> onItemLongClick(item, anchor) },
         onItemFocused = onItemFocused,
         isWatched = isWatched,
-        onReachedEnd = onReachedEnd,
+        onVisibleIndex = { index ->
+            if (shouldPrefetchListPage(index, items.size, list.itemCount)) onLoadMore(items.size)
+        },
         requireDoubleTapToOpen = HubColors.isNetflixLayout || HubColors.isPrimefly,
         requestInitialFocus = requestInitialFocus,
         onInitialFocusHandled = onInitialFocusHandled,
@@ -1194,11 +1210,12 @@ private fun FocusedBackdrop(viewModel: HomeViewModel) {
 private fun HeroPanel(viewModel: HomeViewModel) {
     val item by viewModel.focused.collectAsStateWithLifecycle()
     val itemDetail by viewModel.focusedDetail.collectAsStateWithLifecycle()
-    HeroPanelContent(item, itemDetail)
+    val resumedEpisode by viewModel.focusedEpisode.collectAsStateWithLifecycle()
+    HeroPanelContent(item, itemDetail, resumedEpisode)
 }
 
 @Composable
-private fun HeroPanelContent(item: MediaItem?, itemDetail: MediaDetail?) {
+private fun HeroPanelContent(item: MediaItem?, itemDetail: MediaDetail?, resumedEpisode: Episode?) {
     if (HubColors.isNetflixLayout || HubColors.isPrimefly) {
         val configuration = LocalConfiguration.current
         val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -1267,6 +1284,7 @@ private fun HeroPanelContent(item: MediaItem?, itemDetail: MediaDetail?) {
             HeroMetadataRow(
                 item = item,
                 detail = itemDetail,
+                resumedEpisode = resumedEpisode,
                 modifier = Modifier.padding(
                     bottom = when {
                         isLandscape && HubColors.isPrimefly -> 4.dp
@@ -1331,7 +1349,7 @@ private fun HeroPanelContent(item: MediaItem?, itemDetail: MediaDetail?) {
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(6.dp))
-            HeroMetadataRow(item = item, detail = itemDetail)
+            HeroMetadataRow(item = item, detail = itemDetail, resumedEpisode = resumedEpisode)
             itemDetail?.overview?.takeIf { it.isNotBlank() }?.let { overview ->
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -1373,25 +1391,46 @@ private fun HomeLoadingSkeleton() {
     }
 }
 
-/** Exact themed order: year • genre • duration, with theme-coloured separators. */
+/**
+ * Exact themed order: release date • genre • duration, with theme-coloured
+ * separators. A "Continuar assistindo" card leads with the resumed episode's
+ * own air date and number instead — what the viewer is about to watch.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HeroMetadataRow(
     item: MediaItem,
     detail: MediaDetail?,
+    resumedEpisode: Episode?,
     modifier: Modifier = Modifier,
 ) {
-    val values = listOfNotNull(
-        (item.year ?: detail?.year)?.toString(),
-        item.genres.firstOrNull()?.takeIf { it.isNotBlank() }
-            ?: detail?.genres?.firstOrNull()?.takeIf { it.isNotBlank() },
-        (item.runtimeMinutes ?: detail?.runtimeMinutes)?.let {
-            stringResource(R.string.home_minutes, it)
-        },
-    )
+    val language = LocalConfiguration.current.locales[0].language
+    val airDate = resumedEpisode?.airDate?.let { formatAirDate(it, language) }
+    val genre = item.genres.firstOrNull()?.takeIf { it.isNotBlank() }
+        ?: detail?.genres?.firstOrNull()?.takeIf { it.isNotBlank() }
+    val runtime = (item.runtimeMinutes ?: detail?.runtimeMinutes)
+        ?.takeIf { it > 0 }
+        ?.let { runtimeLabel(it) }
+    val values = if (resumedEpisode != null && airDate != null) {
+        val code = stringResource(
+            R.string.home_episode_code,
+            resumedEpisode.seasonNumber,
+            resumedEpisode.episodeNumber,
+        )
+        listOfNotNull(airDate, code, genre, runtime)
+    } else {
+        listOfNotNull(
+            detail?.releaseDate?.let { formatReleaseDate(it, language) }
+                ?: (item.year ?: detail?.year)?.toString(),
+            genre,
+            runtime,
+        )
+    }
 
-    Row(
+    // Wraps: a full date, a genre and a runtime are wider than some phones.
+    FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        itemVerticalAlignment = Alignment.CenterVertically,
         modifier = modifier,
     ) {
         values.forEachIndexed { index, value ->

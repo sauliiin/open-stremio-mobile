@@ -4,6 +4,10 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.FrameMetrics
+import android.view.Window
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.ComponentActivity
@@ -26,12 +30,16 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mdblisthub.tv.core.ui.theme.HubTheme
+import com.mdblisthub.tv.player.MediaCache
 import com.mdblisthub.tv.navigation.HubNavHost
 import com.mdblisthub.tv.ui.intro.IntroScreen
 import com.mdblisthub.tv.update.AppUpdateManager
 import com.mdblisthub.tv.update.AppUpdateOverlay
 import com.mdblisthub.tv.ui.player.PlaybackCompletionNotifier
 import com.mdblisthub.tv.ui.player.PipHost
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -61,6 +69,25 @@ class MainActivity : ComponentActivity(), PipHost {
         ActivityResultContracts.RequestPermission(),
     ) { }
 
+    private var sampledFrames = 0
+    private var slowFrames = 0
+
+    /** Eases off artwork warming while the screen is dropping frames. */
+    private val artworkFrameListener = Window.OnFrameMetricsAvailableListener { _, frame, _ ->
+        val duration = frame.getMetric(FrameMetrics.TOTAL_DURATION)
+        if (duration > 0) {
+            sampledFrames++
+            if (duration > SLOW_FRAME_NANOS) slowFrames++
+            if (sampledFrames >= FRAME_SAMPLE) {
+                if (slowFrames >= SLOW_FRAMES_PER_SAMPLE) {
+                    (application as HubApplication).artworkBudget.reduceWarmup()
+                }
+                sampledFrames = 0
+                slowFrames = 0
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // Every OmniStream palette is dark. The automatic edge-to-edge style
         // follows the device theme instead, which produced black status-bar
@@ -70,6 +97,7 @@ class MainActivity : ComponentActivity(), PipHost {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        window.addOnFrameMetricsAvailableListener(artworkFrameListener, Handler(Looper.getMainLooper()))
         hideStatusBar()
         PlaybackCompletionNotifier.createChannel(this)
         requestNotificationPermissionOnce()
@@ -82,6 +110,15 @@ class MainActivity : ComponentActivity(), PipHost {
                 mutableStateOf(graph.uiPreferences.startupIntroEnabled())
             }
 
+            LaunchedEffect(introVisible) {
+                if (introVisible) return@LaunchedEffect
+                // Neither belongs on the critical path: the cache touches the
+                // storage quota and SQLite, and the update check reads GitHub.
+                delay(STARTUP_SETTLE_MS)
+                withContext(Dispatchers.IO) { MediaCache.warm(this@MainActivity) }
+                appUpdateManager.checkForUpdate()
+            }
+
             // Read the host configuration before replacing LocalConfiguration
             // with the locale-aware one below. The Activity handles rotation
             // itself, so keying the wrapped context only on language froze its
@@ -90,7 +127,7 @@ class MainActivity : ComponentActivity(), PipHost {
             // sizing and line limits in sync after the phone rotates.
             val systemConfiguration = LocalConfiguration.current
             val language by graph.uiPreferences.language
-                .collectAsStateWithLifecycle(initialValue = DEFAULT_LANGUAGE)
+                .collectAsStateWithLifecycle(initialValue = graph.uiPreferences.startupLanguage())
 
             val activity = this
             val localeContext = remember(language, systemConfiguration) {
@@ -104,8 +141,10 @@ class MainActivity : ComponentActivity(), PipHost {
             // `Locale.setDefault` is a process-wide write and belongs nowhere
             // near a composable body: composition can run more than once for a
             // single state change, and can be discarded entirely. An effect
-            // keyed on the language runs it exactly once per real change.
-            LaunchedEffect(language) {
+            // keyed on the language runs it exactly once per real change. The
+            // configuration is a key too: on a rotation Android puts the
+            // phone's own locale back as the process default.
+            LaunchedEffect(language, systemConfiguration) {
                 Locale.setDefault(Locale.forLanguageTag(language))
             }
 
@@ -132,8 +171,6 @@ class MainActivity : ComponentActivity(), PipHost {
                 }
             }
         }
-
-        appUpdateManager.checkForUpdate()
     }
 
     override fun onResume() {
@@ -176,6 +213,7 @@ class MainActivity : ComponentActivity(), PipHost {
     }
 
     override fun onDestroy() {
+        window.removeOnFrameMetricsAvailableListener(artworkFrameListener)
         if (::appUpdateManager.isInitialized) appUpdateManager.close()
         super.onDestroy()
     }
@@ -200,7 +238,10 @@ class MainActivity : ComponentActivity(), PipHost {
     }
 
     private companion object {
-        const val DEFAULT_LANGUAGE = "en"
+        const val SLOW_FRAME_NANOS = 50_000_000L
+        const val FRAME_SAMPLE = 60
+        const val SLOW_FRAMES_PER_SAMPLE = 9
+        const val STARTUP_SETTLE_MS = 1_500L
         const val GITHUB_REPOSITORY = "sauliiin/open-stremio-mobile"
         const val NOTIFICATION_PREFERENCES = "playback_notifications"
         const val NOTIFICATION_PERMISSION_REQUESTED = "permission_requested"

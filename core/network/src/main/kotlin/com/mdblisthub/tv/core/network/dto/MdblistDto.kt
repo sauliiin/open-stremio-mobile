@@ -10,6 +10,10 @@ data class MdbUserDto(
     val name: String? = null,
     @SerialName("avatar_url") val avatarUrl: String? = null,
     val plan: String? = null,
+    @SerialName("is_supporter") val isSupporter: Boolean? = null,
+    @SerialName("rate_limit") val rateLimit: Int? = null,
+    @SerialName("rate_limit_remaining") val rateLimitRemaining: Int? = null,
+    @SerialName("rate_limit_reset") val rateLimitReset: Long? = null,
 )
 
 @Serializable
@@ -145,6 +149,7 @@ data class BucketTitleDto(
     val runtime: Int? = null,
 )
 
+/** `next_cursor` is what the following page is asked for by. */
 @Serializable
 data class BucketPaginationDto(
     @SerialName("has_more") val hasMore: Boolean = false,
@@ -156,6 +161,11 @@ data class BucketResponseDto(
     val movies: List<BucketEntryDto> = emptyList(),
     val shows: List<BucketEntryDto> = emptyList(),
     val episodes: List<BucketEpisodeEntryDto> = emptyList(),
+    /**
+     * Absent on a response this app assembled by concatenating pages — see
+     * `wholeBucket`. Its absence there is the point: a merged bucket is not a
+     * page and has no page after it.
+     */
     val pagination: BucketPaginationDto? = null,
 ) {
     fun tmdbIds(): List<Int> = (movies + shows).mapNotNull {

@@ -53,6 +53,8 @@
     <string name="settings_section_player">Reproductor</string>
     <string name="settings_audio_preferred_lang">Pista de audio preferida</string>
     <string name="settings_auto_play_next_episode">Reproducir el siguiente episodio automáticamente</string>
+    <string name="settings_skip_segments">Mostrar botón Saltar intro</string>
+    <string name="settings_always_decode_dts_hd">Convertir siempre DTS-HD a PCM</string>
     <string name="lang_pt">Portugués</string>
     <string name="lang_en">Inglés</string>
     <string name="lang_es">Español</string>
@@ -62,7 +64,6 @@
     <string name="detail_select_source">Seleccionar fuente</string>
     <string name="detail_episode_source_hint">Toca para ver detalles · mantén presionado para las opciones</string>
     <string name="detail_episode_number">Temporada %1$d · Episodio %2$d</string>
-    <string name="detail_episode_runtime">%1$d min</string>
     <string name="detail_episode_rating">Calificación %1$.1f</string>
     <string name="detail_episode_no_overview">No hay sinopsis disponible para este episodio.</string>
     <string name="detail_clear_progress">Borrar progreso</string>
@@ -86,6 +87,10 @@
     <string name="detail_wikipedia_error">No se encontró biografía para %1$s</string>
     <string name="detail_seasons">Temporadas</string>
     <string name="detail_season_number">T%1$d</string>
+    <plurals name="detail_season_count">
+        <item quantity="one">%1$d temporada</item>
+        <item quantity="other">%1$d temporadas</item>
+    </plurals>
     <string name="detail_recommendations">Similares</string>
     <string name="detail_episodes">Episodios</string>
     <string name="detail_cast">Reparto</string>
@@ -176,6 +181,9 @@
     <string name="home_type_show">Serie</string>
     <string name="home_type_movie">Película</string>
     <string name="home_minutes">%1$d min</string>
+    <string name="home_hours">%1$d h</string>
+    <string name="home_hours_minutes">%1$d h %2$d min</string>
+    <string name="home_episode_code">S%1$02dE%2$02d</string>
     <string name="home_exit_question">¿Cerrar sesión?</string>
     <string name="home_no_visible_rows">No hay filas visibles</string>
     <string name="home_no_lists">No hay listas disponibles</string>
@@ -193,6 +201,9 @@
     <string name="player_failed_title">No se pudo reproducir</string>
     <string name="player_ended_title">Fin</string>
     <string name="player_next_episode">Siguiente episodio</string>
+    <string name="player_skip_intro">Saltar intro</string>
+    <string name="player_skip_recap">Saltar resumen</string>
+    <string name="player_skip_credits">Saltar créditos</string>
     <string name="player_stop_next_episode">Detener</string>
     <string name="player_play_next_episode">Reproducir siguiente episodio</string>
     <string name="player_next_episode_number">Temporada %1$d · Episodio %2$d</string>
@@ -337,6 +348,7 @@
     <string name="update_error_http_status">Error en la descarga (HTTP %1$d).</string>
     <string name="update_error_empty">El archivo descargado llegó vacío.</string>
     <string name="update_error_checksum">El archivo descargado no pasó la verificación.</string>
+    <string name="update_error_no_checksum">Esta versión no publicó el código para verificar el APK.</string>
     <string name="update_error_finalize">No se pudo terminar de instalar la actualización.</string>
 
     <!-- Addons screen: descriptive copy that used to be hardcoded in Kotlin. -->

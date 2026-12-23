@@ -12,6 +12,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -57,6 +59,7 @@ import com.mdblisthub.tv.core.model.MediaItem
 import com.mdblisthub.tv.core.model.MediaType
 import com.mdblisthub.tv.core.ui.component.HubSkeletonBlock
 import com.mdblisthub.tv.core.ui.theme.HubColors
+import com.mdblisthub.tv.ui.component.formatReleaseDate
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -83,7 +86,9 @@ internal fun NuvioSpotlightHero(
     val buttonFocusRequester = remember { FocusRequester() }
     val heroHeight = nuvioSpotlightHeroHeight()
 
-    LaunchedEffect(pagerState.currentPage, items.size) {
+    // Not keyed on the exact size: the pool shrinks as titles are rejected, and
+    // that must not restart the current slide's timer.
+    LaunchedEffect(pagerState.currentPage, items.size > 1) {
         viewModel.selectSpotlight(pagerState.currentPage)
         if (items.size <= 1) return@LaunchedEffect
         delay(SPOTLIGHT_AUTO_SCROLL_MS)
@@ -110,7 +115,7 @@ internal fun NuvioSpotlightHero(
             modifier = Modifier.fillMaxSize(),
             beyondViewportPageCount = 1,
         ) { page ->
-            val item = items[page]
+            val item = items.getOrNull(page) ?: return@HorizontalPager
             AsyncImage(
                 model = item.backdropUrl ?: item.posterUrl,
                 contentDescription = item.title,
@@ -203,6 +208,7 @@ internal fun NuvioSpotlightSkeleton(modifier: Modifier = Modifier) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SpotlightContent(
     item: MediaItem,
@@ -228,7 +234,7 @@ private fun SpotlightContent(
             )
         } else {
             Text(
-                text = item.title,
+                text = detail?.title ?: item.title,
                 style = MaterialTheme.typography.displayLarge,
                 color = Color.White,
                 fontWeight = FontWeight.Black,
@@ -240,9 +246,9 @@ private fun SpotlightContent(
         }
 
         Spacer(Modifier.height(10.dp))
-        Row(
+        FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
+            itemVerticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth(),
         ) {
             SpotlightMeta(
@@ -250,13 +256,20 @@ private fun SpotlightContent(
                     if (item.type == MediaType.MOVIE) R.string.home_type_movie else R.string.home_type_show,
                 ),
             )
-            (item.genres.firstOrNull() ?: detail?.genres?.firstOrNull())?.let { genre ->
+            detail?.ratings?.firstOrNull { it.key == "imdb" }?.let { rating ->
+                SpotlightDot()
+                SpotlightMeta("IMDb ${rating.display}")
+            }
+            (detail?.genres?.firstOrNull() ?: item.genres.firstOrNull())?.let { genre ->
                 SpotlightDot()
                 SpotlightMeta(genre)
             }
-            (item.year ?: detail?.year)?.let { year ->
+            val language = LocalConfiguration.current.locales[0].language
+            val released = detail?.releaseDate?.let { formatReleaseDate(it, language) }
+                ?: (item.year ?: detail?.year)?.toString()
+            released?.let {
                 SpotlightDot()
-                SpotlightMeta(year.toString())
+                SpotlightMeta(it)
             }
         }
 

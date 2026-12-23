@@ -1,6 +1,14 @@
 package com.mdblisthub.tv.core.data.repository
 
+import android.content.SharedPreferences
 import com.mdblisthub.tv.core.model.CoreText
+import com.mdblisthub.tv.core.data.CachePolicy
+import com.mdblisthub.tv.core.network.AccountWrites
+import com.mdblisthub.tv.core.network.HttpClients
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import com.mdblisthub.tv.core.data.SessionStore
 import com.mdblisthub.tv.core.model.MediaItem
 import com.mdblisthub.tv.core.model.MediaType
@@ -34,6 +42,7 @@ class RecommendationsRepository(
     private val tmdbApi: TmdbApi,
     private val media: MediaRepository,
     private val session: SessionStore,
+    private val disk: SharedPreferences,
 ) {
     suspend fun becauseYouWatched(): List<RecommendationRow> = coroutineScope {
         val key = session.currentKey()
@@ -55,38 +64,9 @@ class RecommendationsRepository(
     /**
      * "Destaques" — what the home hero rotates through.
      *
-     * The same seeds as [becauseYouWatched], collapsed into one pool instead
-     * of one row per seed, because a hero shows *titles*, not shelves: which
-     * of the five watches produced a given pick is not information the hero
-     * has anywhere to put, and grouping by it would only make the rotation
-     * lopsided towards whichever seed happened to return the most results.
-     *
-     * Two filters, in the order they cost: unwatched, and worth featuring.
-     * The second is the reason [TmdbSearchResultDto.voteCount] exists:
-     * [MIN_SPOTLIGHT_SCORE] is a threshold on an *average*, and an average of
-     * three votes is not one. Without a floor under it a 9.0 that four people
-     * agreed on is indistinguishable here from a 9.0 that four thousand did,
-     * and the hero would present the first as a destaque.
-     *
-     * There used to be a third, ahead of both: films only. It cost more than
-     * it looked like it did — every series TMDB suggested was discarded, so a
-     * viewer who mostly watches series was shown a hero built from whatever
-     * films happened to sit further back in their history. The hero has no
-     * trouble presenting a série — it reads its type from the item like every
-     * other screen — so the rule was removing the recommendation rather than
-     * the wrong artwork.
-     *
-     * A backdrop is required, not preferred. The hero is a full-bleed
-     * landscape panel under a Ken Burns pan; a portrait poster stretched to
-     * cover it does not read as artwork, it reads as a bug.
-     *
-     * Everything that survives is returned. There was a cut here — the
-     * twelve best by score — and it was the wrong shape for what the hero
-     * is: a rotation, not a chart. A cut only earns its place when showing
-     * the rest would cost something, and the rest arrived in the same five
-     * responses, cost nothing more to keep, and are the same recommendations
-     * by the same rules. What the cut actually did was decide that thirty of
-     * them were never worth seeing.
+     * Combines unwatched movies and shows from the same seeds as [becauseYouWatched].
+     * An empty selection falls back to popular TMDB movies. HomeViewModel
+     * applies the IMDb rating thresholds when choosing a title from either pool.
      */
     suspend fun spotlight(): List<MediaItem> {
         val key = session.currentKey()
@@ -121,15 +101,24 @@ class RecommendationsRepository(
      * own, which is what keeps paging from doubling the cost of a launch.
      */
     private suspend fun watched(apiKey: String): List<Pair<MediaType, Int>> = watchedMutex.withLock {
-        val cached = watchedCache
-        if (cached != null && System.currentTimeMillis() - watchedFetchedAt < WATCHED_TTL_MS) {
+        val cached = watchedCache.takeIf { watchedAccount == apiKey }
+        val revision = AccountWrites.revision
+        if (cached != null && revision == watchedRevision &&
+            System.currentTimeMillis() - watchedFetchedAt < WATCHED_TTL_MS
+        ) {
             return@withLock cached
         }
 
-        val resolved = mdblistApi
-            .wholeBucket("${MDBLIST_ROOT}sync/watched", apiKey)
-            .watchedTitles()
+        val resolved = try {
+            mdblistApi.wholeBucket("${MDBLIST_ROOT}sync/watched", apiKey).watchedTitles()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return@withLock cached ?: throw e
+        }
 
+        watchedRevision = revision
+        watchedAccount = apiKey
         watchedCache = resolved
         watchedFetchedAt = System.currentTimeMillis()
         resolved
@@ -138,6 +127,8 @@ class RecommendationsRepository(
     private val watchedMutex = Mutex()
     private var watchedCache: List<Pair<MediaType, Int>>? = null
     private var watchedFetchedAt = 0L
+    private var watchedAccount: String? = null
+    private var watchedRevision = -1L
 
     /**
      * The bucket carries ids only, not a title — borrows the same detail
@@ -192,29 +183,48 @@ class RecommendationsRepository(
     private suspend fun candidates(
         seeds: List<Pair<MediaType, Int>>,
     ): Map<Pair<MediaType, Int>, List<TmdbSearchResultDto>> = candidatesMutex.withLock {
-        val cached = candidatesCache
-        if (cached != null &&
-            System.currentTimeMillis() - candidatesFetchedAt < WATCHED_TTL_MS &&
-            cached.keys.containsAll(seeds)
-        ) {
-            return@withLock cached
+        withContext(Dispatchers.IO) {
+            val language = ApiConfig.LANGUAGE
+            val saved = candidatesCache ?: disk.getString("candidates", null)?.let {
+                runCatching { HttpClients.json.decodeFromString<CandidateCache>(it) }.getOrNull()
+            }
+            val cached = saved?.takeIf { it.language == language }?.entries.orEmpty()
+            val now = System.currentTimeMillis()
+            val missing = seeds.filter { seed ->
+                val entry = cached[seed.key()]
+                entry == null || CachePolicy.isStale(entry.attemptedAt, CachePolicy.RECOMMENDATIONS_MS, now)
+            }
+            if (missing.isEmpty()) {
+                candidatesCache = saved
+                return@withContext seeds.associateWith { cached[it.key()]?.items.orEmpty() }
+            }
+            val replacements = coroutineScope {
+                missing.map { seed ->
+                    async {
+                        val previous = cached[seed.key()]
+                        val fresh = neighboursOf(seed)
+                        seed.key() to (fresh?.let { CandidateEntry(now, it) } ?: previous)
+                    }
+                }.map { it.await() }.toMap()
+            }
+            val entries = (cached + replacements.mapNotNull { (key, entry) ->
+                entry?.let { key to it }
+            }).entries.sortedByDescending { it.value.attemptedAt }.take(40).associate { it.toPair() }
+            val snapshot = CandidateCache(language, entries)
+            candidatesCache = snapshot
+            disk.edit().putString("candidates", HttpClients.json.encodeToString(CandidateCache.serializer(), snapshot)).apply()
+            seeds.associateWith { entries[it.key()]?.items.orEmpty() }
         }
-
-        val fetched = coroutineScope {
-            seeds
-                .map { seed -> async { seed to neighboursOf(seed) } }
-                .map { it.await() }
-                .toMap()
-        }
-
-        candidatesCache = fetched
-        candidatesFetchedAt = System.currentTimeMillis()
-        fetched
     }
 
+    @Serializable
+    private data class CandidateEntry(val attemptedAt: Long, val items: List<TmdbSearchResultDto>)
+
+    @Serializable
+    private data class CandidateCache(val language: String, val entries: Map<String, CandidateEntry>)
+
     private val candidatesMutex = Mutex()
-    private var candidatesCache: Map<Pair<MediaType, Int>, List<TmdbSearchResultDto>>? = null
-    private var candidatesFetchedAt = 0L
+    private var candidatesCache: CandidateCache? = null
 
     /**
      * One seed's pool: both TMDB neighbourhoods, merged.
@@ -229,19 +239,22 @@ class RecommendationsRepository(
      */
     private suspend fun neighboursOf(
         seed: Pair<MediaType, Int>,
-    ): List<TmdbSearchResultDto> = coroutineScope {
+    ): List<TmdbSearchResultDto>? = coroutineScope {
         val (type, tmdbId) = seed
         val recommended = async {
             runCatching {
                 tmdbApi.recommendations(type.tmdb, tmdbId, ApiConfig.TMDB_KEY, ApiConfig.LANGUAGE).results
-            }.getOrNull().orEmpty()
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         }
         val similar = async {
             runCatching {
                 tmdbApi.similar(type.tmdb, tmdbId, ApiConfig.TMDB_KEY, ApiConfig.LANGUAGE).results
-            }.getOrNull().orEmpty()
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         }
-        (recommended.await() + similar.await()).distinctBy { it.id }
+        val recs = recommended.await()
+        val neighbours = similar.await()
+        if (recs == null && neighbours == null) null
+        else (recs.orEmpty() + neighbours.orEmpty()).distinctBy { it.id }
     }
 
 }
@@ -295,11 +308,9 @@ internal suspend fun buildSpotlight(
     return spotlightFrom(watched.take(SEED_ROWS), alreadyWatched, recommendationsFor)
 }
 
-/** Quality-filtered global TMDB picks for guests or accounts without usable history. */
+/** Popular TMDB movies for guests or accounts without eligible recommendations. */
 internal fun buildTmdbFallbackSpotlight(results: List<TmdbSearchResultDto>): List<MediaItem> =
     results
-        .filter { it.voteAverage > MIN_SPOTLIGHT_SCORE }
-        .filter { it.voteCount >= MIN_SPOTLIGHT_VOTES }
         .filter { !it.backdropPath.isNullOrBlank() && !it.posterPath.isNullOrBlank() }
         .map { it.toMediaItem(MediaType.MOVIE) }
         .filter { it.type == MediaType.MOVIE }
@@ -326,8 +337,6 @@ private suspend fun spotlightFrom(
             val (seedType, results) = deferred.await()
             results.map { seedType to it }
         }
-        .filter { (_, result) -> result.voteAverage > MIN_SPOTLIGHT_SCORE }
-        .filter { (_, result) -> result.voteCount >= MIN_SPOTLIGHT_VOTES }
         .filter { (_, result) ->
             !result.backdropPath.isNullOrBlank() && !result.posterPath.isNullOrBlank()
         }
@@ -380,6 +389,8 @@ private fun TmdbSearchResultDto.toMediaItem(fallbackType: MediaType): MediaItem 
         posterUrl = TmdbImages.url(posterPath, TmdbImages.POSTER_CARD),
         backdropUrl = TmdbImages.url(backdropPath, TmdbImages.BACKDROP_FANART),
         score = voteAverage.takeIf { it > 0 }?.let { (it * 10).roundToInt() },
+        tmdbScore = voteAverage.takeIf { it > 0 }?.let { (it * 10).roundToInt() },
+        releaseDate = releaseDate ?: firstAirDate,
     )
 }
 
@@ -429,13 +440,3 @@ private const val MIN_ROW_SIZE = 4
  * comes back out of them is held to the present.
  */
 private const val MIN_SPOTLIGHT_YEAR = 2016
-
-/** "Nota superior a 6", on TMDB's own 0-10 scale. */
-private const val MIN_SPOTLIGHT_SCORE = 6.0
-
-/**
- * Votes a title needs before its average is allowed to mean anything here.
- * Low on purpose — this is a floor under noise, not a popularity gate, and a
- * genuinely obscure film with a real audience clears it comfortably.
- */
-private const val MIN_SPOTLIGHT_VOTES = 50

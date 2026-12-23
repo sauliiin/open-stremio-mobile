@@ -42,6 +42,7 @@ fun MdbUserDto.toDomain(): HubUser = HubUser(
     name = name,
     avatarUrl = avatarUrl,
     plan = plan,
+    isSupporter = isSupporter,
 )
 
 // ----------------------------------------------------------------- lists
@@ -157,26 +158,23 @@ fun buildDetailEntity(
         RatingsMapper.fromOmdb(omdb),
     )
 
-    // A logo with no text baked in reads best over fanart, and TMDB ranks its
-    // artwork by votes — so the best-voted Portuguese or English one wins.
-    val logo = tmdb.images?.logos
-        ?.sortedByDescending { it.voteAverage }
-        ?.firstOrNull { it.language == "pt" || it.language == "en" || it.language == null }
+    // The best-voted logo in the interface language, English as the fallback.
+    val logoPath = localizedLogoPath(tmdb.images)
 
     return MediaDetailEntity(
         tmdbId = tmdbId,
         type = type.mdblist,
         imdbId = tmdb.externalIds?.imdbId ?: info?.ids?.imdb,
-        title = tmdb.displayTitle.ifBlank { info?.title.orEmpty() },
+        title = localizedTitle(tmdb).ifBlank { info?.title.orEmpty() },
         originalTitle = tmdb.displayOriginalTitle,
         tagline = tmdb.tagline?.takeIf { it.isNotBlank() } ?: info?.tagline,
         overview = tmdb.overview?.takeIf { it.isNotBlank() }
             ?: info?.description
             ?: omdb?.plot.orNullIfNA(),
-        posterUrl = TmdbImages.url(tmdb.posterPath, TmdbImages.POSTER_LARGE),
+        posterUrl = TmdbImages.url(localizedPosterPath(tmdb), TmdbImages.POSTER_LARGE),
         landscapeUrl = null,
         backdropUrl = TmdbImages.url(tmdb.backdropPath, TmdbImages.BACKDROP_FANART),
-        logoUrl = TmdbImages.url(logo?.filePath, TmdbImages.LOGO),
+        logoUrl = TmdbImages.url(logoPath, TmdbImages.LOGO),
         year = date?.take(4)?.toIntOrNull() ?: info?.year,
         releaseDate = date,
         runtimeMinutes = tmdb.minutes ?: info?.runtime,
@@ -220,39 +218,47 @@ fun buildDetailEntity(
                 year = (result.releaseDate ?: result.firstAirDate)?.take(4)?.toIntOrNull(),
                 posterUrl = TmdbImages.url(result.posterPath, TmdbImages.POSTER_CARD),
                 backdropUrl = TmdbImages.url(result.backdropPath, TmdbImages.BACKDROP_FANART),
+                releaseDate = result.releaseDate ?: result.firstAirDate,
+                tmdbScore = (result.voteAverage * 10).roundToInt().takeIf { it > 0 },
                 score = (result.voteAverage * 10).roundToInt().takeIf { it > 0 },
             )
         },
-        reviews = tmdb.reviews?.results.orEmpty().mapNotNull { review ->
-            review.content.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            Review(
-                author = review.author.ifBlank {
-                    review.authorDetails?.name?.takeIf { it.isNotBlank() }
-                        ?: review.authorDetails?.username.orEmpty()
-                }.ifBlank { CoreText.anonymous },
-                content = review.content,
-                rating = review.authorDetails?.rating,
-                provider = ReviewProvider.TMDB,
-                updatedAt = review.updatedAt,
-            )
-        }.ifEmpty {
-            // TMDB's own reviews first; mdblist's mirror of them (`provider_id`
-            // 2 — 1 is Trakt) only when TMDB answered with none.
-            info?.reviews.orEmpty().filter { it.providerId != 1 }.mapNotNull { review ->
-                review.content.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                Review(
-                    author = review.author.ifBlank { CoreText.anonymous },
-                    content = review.content,
-                    rating = review.rating,
-                    provider = ReviewProvider.TMDB,
-                    updatedAt = review.updatedAt,
-                )
-            }
-        } + traktReviews(traktComments, info),
+        reviews = tmdbReviews(tmdb.reviews, info) + traktReviews(traktComments, info),
         metadataComplete = metadataComplete,
         fetchedAt = now,
     )
 }
+
+internal fun tmdbReviews(
+    reviews: com.mdblisthub.tv.core.network.dto.TmdbReviewsDto?,
+    info: MdbInfoDto? = null,
+): List<Review> =
+    reviews?.results.orEmpty().mapNotNull { review ->
+        review.content.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        Review(
+            author = review.author.ifBlank {
+                review.authorDetails?.name?.takeIf { it.isNotBlank() }
+                    ?: review.authorDetails?.username.orEmpty()
+            }.ifBlank { CoreText.anonymous },
+            content = review.content,
+            rating = review.authorDetails?.rating,
+            provider = ReviewProvider.TMDB,
+            updatedAt = review.updatedAt,
+        )
+    }.ifEmpty {
+        // TMDB's own reviews first; mdblist's mirror of them (`provider_id`
+        // 2 — 1 is Trakt) only when TMDB answered with none.
+        info?.reviews.orEmpty().filter { it.providerId != 1 }.mapNotNull { review ->
+            review.content.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            Review(
+                author = review.author.ifBlank { CoreText.anonymous },
+                content = review.content,
+                rating = review.rating,
+                provider = ReviewProvider.TMDB,
+                updatedAt = review.updatedAt,
+            )
+        }
+    }
 
 /**
  * Trakt reviews straight from Trakt, or mdblist's mirror of them as fallback.
@@ -263,7 +269,7 @@ fun buildDetailEntity(
  * overlay has no way to hide part of a text. So are one-line shouts; Trakt's
  * comments are mostly those, and they read as noise in a reviews row.
  */
-private fun traktReviews(comments: List<TraktCommentDto>?, info: MdbInfoDto?): List<Review> {
+internal fun traktReviews(comments: List<TraktCommentDto>?, info: MdbInfoDto?): List<Review> {
     val direct = comments.orEmpty()
         .asSequence()
         .filter { !it.spoiler && !it.comment.contains("[spoiler]", ignoreCase = true) }
