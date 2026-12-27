@@ -38,8 +38,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 51
-        versionName = "1.1.29"
+        versionCode = 52
+        versionName = "1.1.30"
 
         // Credentials live outside version control (see secrets.properties.example).
         // They are still public to anyone reverse-engineering a client APK, so

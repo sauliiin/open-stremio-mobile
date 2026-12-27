@@ -78,8 +78,8 @@ fun AnimatedBrandTitle(
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
-                    .height(28.dp)
-                    .width(48.dp),
+                    .height(34.dp)
+                    .width(60.dp),
             )
             Spacer(modifier = Modifier.width(10.dp))
         }

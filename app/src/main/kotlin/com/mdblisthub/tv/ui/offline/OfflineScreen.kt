@@ -187,7 +187,7 @@ private fun RoundIconButton(
             .size(HubTokens.Size.touchTarget)
             .clip(CircleShape)
             .background(HubColors.Surface.copy(alpha = HubTokens.Opacity.glassStrong))
-            .border(ring, if (ring > 1.dp) HubColors.TextDim else HubColors.Border, CircleShape)
+            .border(ring, if (ring > 1.dp) HubColors.Accent else HubColors.Border, CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
