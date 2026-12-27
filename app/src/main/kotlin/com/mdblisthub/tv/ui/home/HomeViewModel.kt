@@ -134,17 +134,10 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
     val resumePoints: StateFlow<List<ResumePoint>> = graph.playback.resumePoints
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    /** Films downloaded to this phone, on screen with or without a network. */
-    val offlineMovies: StateFlow<List<MediaItem>> = OfflineDownloads.observeMovies()
-        .map { movies ->
-            movies.map {
-                MediaItem(tmdbId = it.tmdbId, type = it.type, title = it.title, backdropUrl = it.backdropUrl)
-            }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
-    fun removeOffline(movie: MediaItem) =
-        OfflineDownloads.remove(graph.appContext, movie.type, movie.tmdbId, season = null, episode = null)
+    /** Whether there is anything behind the downloads button. */
+    val hasOfflineMovies: StateFlow<Boolean> = OfflineDownloads.observeMovies()
+        .map { it.isNotEmpty() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     /** What the local stores hold, read whole rather than row by row. See [emptyHomeState]. */
     internal val localRows: StateFlow<LocalRows?> = combine(

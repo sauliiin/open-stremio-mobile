@@ -176,7 +176,8 @@
 
     <!-- Home: continuar assistindo -->
     <string name="home_resume_row">Continuar assistindo</string>
-    <string name="home_offline_row">Disponível offline</string>
+    <string name="offline_title">Disponível offline</string>
+    <string name="offline_empty">Nenhum filme baixado</string>
     <string name="home_because_you_watched">Porque você assistiu %1$s</string>
     <string name="home_view_details">Ver detalhes</string>
     <string name="home_type_show">Série</string>

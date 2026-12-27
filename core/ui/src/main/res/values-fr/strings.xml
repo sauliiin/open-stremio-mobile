@@ -7,5 +7,4 @@
     <string name="row_hide">Masquer la liste</string>
     <string name="row_delete">Supprimer la liste</string>
     <string name="watched_badge_description">Vu</string>
-    <string name="offline_badge_description">Disponible hors ligne</string>
 </resources>

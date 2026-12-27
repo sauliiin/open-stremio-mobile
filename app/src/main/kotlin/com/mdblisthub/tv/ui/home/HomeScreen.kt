@@ -98,6 +98,7 @@ import com.mdblisthub.tv.ui.component.formatAirDate
 import com.mdblisthub.tv.ui.component.formatReleaseDate
 import com.mdblisthub.tv.ui.component.runtimeLabel
 import com.mdblisthub.tv.ui.hubViewModel
+import com.mdblisthub.tv.ui.offline.OfflineButton
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
@@ -193,6 +194,7 @@ fun HomeScreen(
     graph: DataGraph,
     onOpenTitle: (MediaItem) -> Unit,
     onOpenAddons: () -> Unit,
+    onOpenOffline: () -> Unit,
     onResume: (ResumePoint) -> Unit,
     onPlay: (MediaItem, Int?, Int?) -> Unit,
     onChooseSource: (MediaItem, Int?, Int?) -> Unit,
@@ -208,7 +210,7 @@ fun HomeScreen(
     val addonCatalogs by viewModel.addonCatalogs.collectAsStateWithLifecycle()
     val allAddonCatalogs by viewModel.allAddonCatalogs.collectAsStateWithLifecycle()
     val resumePoints by viewModel.resumePoints.collectAsStateWithLifecycle()
-    val offlineMovies by viewModel.offlineMovies.collectAsStateWithLifecycle()
+    val hasOfflineMovies by viewModel.hasOfflineMovies.collectAsStateWithLifecycle()
     // `focused`, `focusedBackdropUrl` and `focusedDetail` are deliberately NOT
     // collected here. Reading them at this level made this ~500-line composable
     // the recomposition scope for every single card the D-pad passes over.
@@ -231,12 +233,11 @@ fun HomeScreen(
     var initialSpotlightFocusPending by remember { mutableStateOf(false) }
 
     // Hoisted so the reorder-reveal below can convert a row index into a
-    // `LazyColumn` index. These three decide how many fixed items sit above the
+    // `LazyColumn` index. These two decide how many fixed items sit above the
     // row list, and stating them once is what keeps that arithmetic from
     // drifting out of step with the items themselves.
     val hasSpotlightHero = isSpotlightTheme && (!spotlightLoaded || spotlight.isNotEmpty())
     val hasResumeItem = resumePoints.isNotEmpty() && !isEditMode
-    val hasOfflineItem = offlineMovies.isNotEmpty() && !isEditMode
     val homeListState = rememberLazyListState()
     val rowToReveal by viewModel.rowToReveal.collectAsStateWithLifecycle()
 
@@ -260,8 +261,7 @@ fun HomeScreen(
     LaunchedEffect(rowToReveal) {
         val reveal = rowToReveal ?: return@LaunchedEffect
         val leading = (if (hasSpotlightHero) 1 else 0) +
-            (if (hasResumeItem) 1 else 0) +
-            (if (hasOfflineItem) 1 else 0)
+            (if (hasResumeItem) 1 else 0)
         val targetIndex = leading + reveal.rowIndex
         val layout = homeListState.layoutInfo
         val visible = layout.visibleItemsInfo.firstOrNull { it.index == targetIndex }
@@ -426,28 +426,6 @@ fun HomeScreen(
             ),
         )
     }
-    val offlineRemoveLabel = stringResource(R.string.detail_offline_remove)
-    // A tap offers to play rather than opening the title: with no network its
-    // page may have nothing to show, while the film itself is right here.
-    val showOfflineOptions: (MediaItem, PosterCardAnchor) -> Unit = { item, anchor ->
-        PosterActionOverlayHost.show(
-            PosterOverlayRequest(
-                anchor = anchor,
-                title = item.title,
-                subtitle = null,
-                actions = listOf(
-                    PosterOverlayAction(playLabel, Icons.Default.PlayArrow) { onPlay(item, null, null) },
-                    PosterOverlayAction(infoLabel, Icons.Default.Info) { onOpenTitle(item) },
-                    PosterOverlayAction(
-                        label = offlineRemoveLabel,
-                        icon = Icons.Default.Delete,
-                        isDestructive = true,
-                        onSelected = { viewModel.removeOffline(item) },
-                    ),
-                ),
-            ),
-        )
-    }
     val emptyStateFocusRequester = remember { FocusRequester() }
     val normalFirstRowOffsetPx = with(LocalDensity.current) { 32.dp.toPx() }
     val spotlightHeroHeightPx = with(LocalDensity.current) { nuvioSpotlightHeroHeight().toPx() }
@@ -597,7 +575,7 @@ fun HomeScreen(
         Row(Modifier.weight(1f)) {
 
             val nothingToShow = lists.isEmpty() && feeds.isEmpty() && resumePoints.isEmpty() &&
-                extraCatalogs.isEmpty() && !hasOfflineItem
+                extraCatalogs.isEmpty()
             val emptyHome = emptyHomeState(localRows, initialSyncComplete)
             if (nothingToShow && emptyHome == EmptyHome.UNLINKED) {
                 LaunchedEffect(Unit) {
@@ -629,9 +607,8 @@ fun HomeScreen(
             }
 
             // Account rows remembered from the last launch are worth showing
-            // before any list has arrived. Downloaded films even more so: with
-            // no network they may be all there is to watch.
-            val waitingForRows = !initialSyncComplete && allLists.isEmpty() && !hasOfflineItem &&
+            // before any list has arrived.
+            val waitingForRows = !initialSyncComplete && allLists.isEmpty() &&
                 feeds.all { it.items.isEmpty() }
             if (waitingForRows || (nothingToShow && emptyHome == EmptyHome.LOADING)) {
                 HomeLoadingSkeleton()
@@ -839,26 +816,6 @@ fun HomeScreen(
                     }
                 }
 
-                if (hasOfflineItem) {
-                    item(key = "offline") {
-                        MediaRow(
-                            title = stringResource(R.string.home_offline_row),
-                            items = offlineMovies,
-                            onItemClickIndexedWithAnchor = { _, item, anchor -> showOfflineOptions(item, anchor) },
-                            onItemLongClickIndexed = { _, item, anchor -> showOfflineOptions(item, anchor) },
-                            onItemFocused = viewModel::onFocused,
-                            isWatched = { _, item -> watchedIds.contains(item.tmdbId) },
-                            isOffline = true,
-                            requireDoubleTapToOpen = HubColors.isNetflixLayout || HubColors.isPrimefly,
-                            requestInitialFocus = isSpotlightTheme &&
-                                !hasSpotlightHero &&
-                                initialSpotlightFocusPending &&
-                                !hasResumeItem,
-                            onInitialFocusHandled = onInitialSpotlightFocusHandled,
-                        )
-                    }
-                }
-
                 itemsIndexed(
                     homeRows,
                     key = { _, row ->
@@ -874,7 +831,6 @@ fun HomeScreen(
                         initialSpotlightFocusPending &&
                         !isEditMode &&
                         resumePoints.isEmpty() &&
-                        offlineMovies.isEmpty() &&
                         index == 0
                     when (row) {
                         is HomeMediaRow.Mdblist -> {
@@ -1033,7 +989,6 @@ fun HomeScreen(
                                 !hasSpotlightHero &&
                                 initialSpotlightFocusPending &&
                                 resumePoints.isEmpty() &&
-                                offlineMovies.isEmpty() &&
                                 homeRows.isEmpty() &&
                                 index == 0,
                             onInitialFocusHandled = onInitialSpotlightFocusHandled,
@@ -1046,15 +1001,25 @@ fun HomeScreen(
         }
 
         }
-        if (homeRows.isNotEmpty() || allLists.isNotEmpty() || allFeeds.isNotEmpty() || allAddonCatalogs.isNotEmpty()) {
-            HubButton(
-                text = if (isEditMode) menuListsDone else menuLists,
-                primary = isEditMode,
-                onClick = viewModel::toggleEditMode,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 18.dp, end = HubDimens.ScreenPaddingHorizontal),
-            )
+        // Outside the rows on purpose: with no network they may never arrive,
+        // and that is exactly when the downloaded films are wanted.
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 18.dp, end = HubDimens.ScreenPaddingHorizontal),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (hasOfflineMovies && !isEditMode) {
+                OfflineButton(onClick = onOpenOffline)
+            }
+            if (homeRows.isNotEmpty() || allLists.isNotEmpty() || allFeeds.isNotEmpty() || allAddonCatalogs.isNotEmpty()) {
+                HubButton(
+                    text = if (isEditMode) menuListsDone else menuLists,
+                    primary = isEditMode,
+                    onClick = viewModel::toggleEditMode,
+                )
+            }
         }
     }
 }

@@ -142,8 +142,6 @@ fun MediaRow(
     onItemLongClickIndexed: ((Int, MediaItem, PosterCardAnchor) -> Unit)? = null,
     progressPercent: ((Int, MediaItem) -> Float?)? = null,
     isWatched: ((Int, MediaItem) -> Boolean)? = null,
-    /** Marks every card as already on this phone. */
-    isOffline: Boolean = false,
     /** See [PosterCard]'s parameter of the same name. */
     requireDoubleTapToOpen: Boolean = false,
     requestInitialFocus: Boolean = false,
@@ -265,7 +263,6 @@ fun MediaRow(
                         },
                         progressPercent = progressPercent?.invoke(index, item),
                         isWatched = isWatched?.invoke(index, item) ?: false,
-                        isOffline = isOffline,
                         onLongClick = onItemLongClickIndexed?.let { handler ->
                             { anchor -> handler(index, item, anchor) }
                         },

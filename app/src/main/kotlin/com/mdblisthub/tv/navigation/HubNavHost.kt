@@ -49,6 +49,7 @@ import com.mdblisthub.tv.ui.addons.AddonsScreen
 import com.mdblisthub.tv.ui.detail.DetailScreen
 import com.mdblisthub.tv.ui.home.HomeScreen
 import com.mdblisthub.tv.ui.login.LoginScreen
+import com.mdblisthub.tv.ui.offline.OfflineScreen
 import com.mdblisthub.tv.ui.player.PlayerScreen
 import com.mdblisthub.tv.ui.search.SearchScreen
 import com.mdblisthub.tv.ui.settings.SettingsScreen
@@ -70,6 +71,7 @@ object Routes {
     const val SEARCH = "search"
     const val LISTS = "lists"
     const val ADDONS = "addons"
+    const val OFFLINE = "offline"
     const val SETTINGS = "settings"
     const val DETAIL = "detail/{type}/{tmdbId}"
     const val PLAYER = "player/{type}/{tmdbId}?season={season}&episode={episode}&select={select}&offline={offline}&restart={restart}"
@@ -170,8 +172,8 @@ fun HubNavHost(graph: DataGraph) {
     /**
      * Counts the trips after which Home's rows may really have changed.
      *
-     * A title, the search and the tabs of Home itself are browsing: coming
-     * back from them reuses the last refresh. Anywhere else can change the
+     * A title, the search, the downloads and the tabs of Home itself are
+     * browsing: coming back from them reuses the last refresh. Anywhere else can change the
      * account — the player, Settings, Addons, sign-in — and so can the app
      * having been in the background, where anything at all may have happened
      * on another device. See `HomeViewModel.refreshDynamicRows`.
@@ -180,7 +182,7 @@ fun HubNavHost(graph: DataGraph) {
     LaunchedEffect(navController) {
         navController.currentBackStackEntryFlow.collect { entry ->
             when (entry.destination.route) {
-                Routes.HOME, Routes.LISTS, Routes.DETAIL, Routes.SEARCH -> Unit
+                Routes.HOME, Routes.LISTS, Routes.DETAIL, Routes.SEARCH, Routes.OFFLINE -> Unit
                 else -> tripsAway.incrementAndGet()
             }
         }
@@ -284,6 +286,7 @@ fun HubNavHost(graph: DataGraph) {
                 graph = graph,
                 onOpenTitle = openTitle,
                 onOpenAddons = { navController.navigate(Routes.ADDONS) },
+                onOpenOffline = { navController.navigate(Routes.OFFLINE) { launchSingleTop = true } },
                 onResume = { point ->
                     navController.navigate(Routes.resume(point))
                 },
@@ -298,6 +301,7 @@ fun HubNavHost(graph: DataGraph) {
                 graph = graph,
                 onOpenTitle = openTitle,
                 onOpenAddons = { navController.navigate(Routes.ADDONS) },
+                onOpenOffline = { navController.navigate(Routes.OFFLINE) { launchSingleTop = true } },
                 onResume = { point -> navController.navigate(Routes.resume(point)) },
                 onPlay = playItem,
                 onChooseSource = chooseItemSource,
@@ -308,6 +312,15 @@ fun HubNavHost(graph: DataGraph) {
 
         composable(Routes.ADDONS) {
             AddonsScreen(graph = graph, onBack = { navController.popBackStack() })
+        }
+
+        composable(Routes.OFFLINE) {
+            OfflineScreen(
+                graph = graph,
+                onBack = { navController.popBackStack() },
+                onPlay = { playItem(it, null, null) },
+                onOpenTitle = openTitle,
+            )
         }
 
         composable(Routes.SETTINGS) {
