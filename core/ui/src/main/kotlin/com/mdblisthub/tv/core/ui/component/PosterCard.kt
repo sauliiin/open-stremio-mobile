@@ -96,6 +96,8 @@ fun PosterCard(
     /** Optional tap callback that also receives the card geometry used by action overlays. */
     onClickWithAnchor: ((PosterCardAnchor) -> Unit)? = null,
     isWatched: Boolean = false,
+    /** Already downloaded to this phone. */
+    isOffline: Boolean = false,
     /**
      * Netflixy/Primefly's touch equivalent of D-pad focus: this app has no
      * remote landing a card into "previewed but not opened" the way it does
@@ -321,6 +323,10 @@ fun PosterCard(
                         ),
                     size = 18.dp
                 )
+            }
+
+            if (isOffline) {
+                OfflineBadge(Modifier.align(Alignment.TopEnd).padding(8.dp))
             }
 
             watched?.let { progress ->

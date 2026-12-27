@@ -260,7 +260,7 @@ private fun SpotlightContent(
                 SpotlightDot()
                 SpotlightMeta("IMDb ${rating.display}")
             }
-            (detail?.genres?.firstOrNull() ?: item.genres.firstOrNull())?.let { genre ->
+            heroGenres(item, detail).firstOrNull()?.let { genre ->
                 SpotlightDot()
                 SpotlightMeta(genre)
             }

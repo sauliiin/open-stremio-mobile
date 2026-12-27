@@ -1,5 +1,6 @@
 package com.mdblisthub.tv.core.data.repository
 
+import com.mdblisthub.tv.core.data.HomeFeedCache
 import com.mdblisthub.tv.core.data.SessionStore
 import com.mdblisthub.tv.core.data.UiPreferencesStore
 import com.mdblisthub.tv.core.data.repository.source.HomeFeedSource
@@ -11,6 +12,7 @@ import com.mdblisthub.tv.core.model.MdblistHomeFeed
 import com.mdblisthub.tv.core.model.MdblistHomeFeedItem
 import com.mdblisthub.tv.core.model.MdblistHomeFeedKeys
 import com.mdblisthub.tv.core.network.dto.FirebaseCatalogPreferenceDto
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -19,8 +21,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 
 /**
  * The four account-native home rows that are not user-created lists.
@@ -30,16 +36,41 @@ import kotlinx.coroutines.sync.withPermit
  * the ownership guard, and the rename/hide/delete customizations. Only
  * [HomeFeedSource] differs between providers.
  */
-class HomeFeedsRepository(
+class HomeFeedsRepository internal constructor(
     private val mdblist: HomeFeedSource,
     private val trakt: HomeFeedSource,
     private val simkl: HomeFeedSource,
     private val preferences: UiPreferencesStore,
     private val session: SessionStore,
     private val media: MediaRepository,
+    private val cache: HomeFeedCache,
 ) {
     /** Content is account-scoped; a previous account's rows must never bleed into a new session. */
     private val content = MutableStateFlow(OwnedFeedContent())
+
+    private val restoreGate = Mutex()
+    private var restored = false
+
+    /** Brings back the last launch's rows, once, and never over fresher ones. */
+    private suspend fun restore() = restoreGate.withLock {
+        if (restored) return@withLock
+        val apiKey = session.currentKey()
+        // Not marked as done: the account may still be signing in.
+        if (apiKey.isBlank()) return@withLock
+        val owner = ownerKey(preferences.currentLibraryProvider(), apiKey)
+        val items = withContext(Dispatchers.IO) { cache.read(owner) }
+        if (items != null) {
+            content.compareAndSet(OwnedFeedContent(), OwnedFeedContent(ownerKey = owner, items = items))
+        }
+        restored = true
+    }
+
+    private suspend fun persist() {
+        val current = content.value
+        // Signing out clears the file; a refresh ending after that must not refill it.
+        if (current.ownerKey != ownerKey(preferences.currentLibraryProvider(), session.currentKey())) return
+        withContext(Dispatchers.IO) { cache.write(current.ownerKey, current.items) }
+    }
 
     /**
      * Feed customizations deliberately share the catalog-preference envelope.
@@ -72,7 +103,7 @@ class HomeFeedsRepository(
                 items = items[default.key].orEmpty(),
             )
         }
-    }
+    }.onStart { restore() }
 
     /** Whether this series is currently one of the selected provider's Up Next shows. */
     fun observeUpNextMembership(tmdbId: Int): Flow<Boolean> = observeFeeds().map { feeds ->
@@ -85,6 +116,7 @@ class HomeFeedsRepository(
     suspend fun refresh() {
         val apiKey = session.currentKey()
         if (apiKey.isBlank()) return
+        restore()
 
         val provider = preferences.currentLibraryProvider()
         val owner = ownerKey(provider, apiKey)
@@ -125,6 +157,7 @@ class HomeFeedsRepository(
                 content.value = OwnedFeedContent(ownerKey = owner, items = current + (key to items))
             }
         }
+        persist()
     }
 
     private val artworkGate = Semaphore(ARTWORK_CONCURRENCY)
@@ -155,6 +188,7 @@ class HomeFeedsRepository(
      */
     fun onProviderChanged() {
         content.value = OwnedFeedContent()
+        cache.clear()
     }
 
     /** Removes an abandoned show from Up Next immediately, ahead of the next network refresh. */
@@ -170,6 +204,7 @@ class HomeFeedsRepository(
         content.value = current.copy(
             items = current.items + (MdblistHomeFeedKeys.UP_NEXT to remaining),
         )
+        persist()
     }
 
     suspend fun toggleVisibility(feed: MdblistHomeFeed, hidden: Boolean) = runCatching {

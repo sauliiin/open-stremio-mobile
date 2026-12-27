@@ -208,6 +208,7 @@ fun HomeScreen(
     val addonCatalogs by viewModel.addonCatalogs.collectAsStateWithLifecycle()
     val allAddonCatalogs by viewModel.allAddonCatalogs.collectAsStateWithLifecycle()
     val resumePoints by viewModel.resumePoints.collectAsStateWithLifecycle()
+    val offlineMovies by viewModel.offlineMovies.collectAsStateWithLifecycle()
     // `focused`, `focusedBackdropUrl` and `focusedDetail` are deliberately NOT
     // collected here. Reading them at this level made this ~500-line composable
     // the recomposition scope for every single card the D-pad passes over.
@@ -220,7 +221,7 @@ fun HomeScreen(
     val watchedIds by viewModel.watchedIds.collectAsStateWithLifecycle()
     val watchedEpisodes by viewModel.watchedEpisodes.collectAsStateWithLifecycle()
     val initialSyncComplete by viewModel.initialSyncComplete.collectAsStateWithLifecycle()
-    val mdblistLinked by graph.auth.mdblistLinked.collectAsStateWithLifecycle(initialValue = false)
+    val localRows by viewModel.localRows.collectAsStateWithLifecycle()
     val deletedListIds by graph.session.deletedListIds.collectAsStateWithLifecycle(initialValue = emptySet())
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -230,11 +231,12 @@ fun HomeScreen(
     var initialSpotlightFocusPending by remember { mutableStateOf(false) }
 
     // Hoisted so the reorder-reveal below can convert a row index into a
-    // `LazyColumn` index. These two decide how many fixed items sit above the
+    // `LazyColumn` index. These three decide how many fixed items sit above the
     // row list, and stating them once is what keeps that arithmetic from
     // drifting out of step with the items themselves.
     val hasSpotlightHero = isSpotlightTheme && (!spotlightLoaded || spotlight.isNotEmpty())
     val hasResumeItem = resumePoints.isNotEmpty() && !isEditMode
+    val hasOfflineItem = offlineMovies.isNotEmpty() && !isEditMode
     val homeListState = rememberLazyListState()
     val rowToReveal by viewModel.rowToReveal.collectAsStateWithLifecycle()
 
@@ -258,7 +260,8 @@ fun HomeScreen(
     LaunchedEffect(rowToReveal) {
         val reveal = rowToReveal ?: return@LaunchedEffect
         val leading = (if (hasSpotlightHero) 1 else 0) +
-            (if (hasResumeItem) 1 else 0)
+            (if (hasResumeItem) 1 else 0) +
+            (if (hasOfflineItem) 1 else 0)
         val targetIndex = leading + reveal.rowIndex
         val layout = homeListState.layoutInfo
         val visible = layout.visibleItemsInfo.firstOrNull { it.index == targetIndex }
@@ -423,6 +426,28 @@ fun HomeScreen(
             ),
         )
     }
+    val offlineRemoveLabel = stringResource(R.string.detail_offline_remove)
+    // A tap offers to play rather than opening the title: with no network its
+    // page may have nothing to show, while the film itself is right here.
+    val showOfflineOptions: (MediaItem, PosterCardAnchor) -> Unit = { item, anchor ->
+        PosterActionOverlayHost.show(
+            PosterOverlayRequest(
+                anchor = anchor,
+                title = item.title,
+                subtitle = null,
+                actions = listOf(
+                    PosterOverlayAction(playLabel, Icons.Default.PlayArrow) { onPlay(item, null, null) },
+                    PosterOverlayAction(infoLabel, Icons.Default.Info) { onOpenTitle(item) },
+                    PosterOverlayAction(
+                        label = offlineRemoveLabel,
+                        icon = Icons.Default.Delete,
+                        isDestructive = true,
+                        onSelected = { viewModel.removeOffline(item) },
+                    ),
+                ),
+            ),
+        )
+    }
     val emptyStateFocusRequester = remember { FocusRequester() }
     val normalFirstRowOffsetPx = with(LocalDensity.current) { 32.dp.toPx() }
     val spotlightHeroHeightPx = with(LocalDensity.current) { nuvioSpotlightHeroHeight().toPx() }
@@ -571,7 +596,10 @@ fun HomeScreen(
         Column(Modifier.fillMaxSize()) {
         Row(Modifier.weight(1f)) {
 
-            if (!mdblistLinked && lists.isEmpty() && feeds.isEmpty() && resumePoints.isEmpty() && extraCatalogs.isEmpty()) {
+            val nothingToShow = lists.isEmpty() && feeds.isEmpty() && resumePoints.isEmpty() &&
+                extraCatalogs.isEmpty() && !hasOfflineItem
+            val emptyHome = emptyHomeState(localRows, initialSyncComplete)
+            if (nothingToShow && emptyHome == EmptyHome.UNLINKED) {
                 LaunchedEffect(Unit) {
                     emptyStateFocusRequester.requestFocus()
                 }
@@ -600,21 +628,18 @@ fun HomeScreen(
                 return@Row
             }
 
-            // Gated on the sync flag, not on the row lists. The old condition
-            // was `lists.isNotEmpty() && allLists.isEmpty()`, and `lists` is
-            // `allLists` with the hidden ones filtered out — a subset can
-            // never be non-empty while its superset is empty, so this branch
-            // was unreachable and the message never appeared once.
-            if (!initialSyncComplete && allLists.isEmpty()) {
+            // Account rows remembered from the last launch are worth showing
+            // before any list has arrived. Downloaded films even more so: with
+            // no network they may be all there is to watch.
+            val waitingForRows = !initialSyncComplete && allLists.isEmpty() && !hasOfflineItem &&
+                feeds.all { it.items.isEmpty() }
+            if (waitingForRows || (nothingToShow && emptyHome == EmptyHome.LOADING)) {
                 HomeLoadingSkeleton()
                 return@Row
             }
 
-            if (
-                lists.isEmpty() && feeds.isEmpty() && resumePoints.isEmpty() &&
-                extraCatalogs.isEmpty() && !hasSpotlightHero
-            ) {
-                val hasHiddenRows = allLists.isNotEmpty() || allFeeds.isNotEmpty() || allAddonCatalogs.isNotEmpty()
+            if (nothingToShow && !hasSpotlightHero) {
+                val hasHiddenRows = emptyHome == EmptyHome.ALL_HIDDEN
                 LaunchedEffect(hasHiddenRows) { emptyStateFocusRequester.requestFocus() }
                 Column(
                     modifier = Modifier.fillMaxSize().padding(48.dp),
@@ -814,6 +839,26 @@ fun HomeScreen(
                     }
                 }
 
+                if (hasOfflineItem) {
+                    item(key = "offline") {
+                        MediaRow(
+                            title = stringResource(R.string.home_offline_row),
+                            items = offlineMovies,
+                            onItemClickIndexedWithAnchor = { _, item, anchor -> showOfflineOptions(item, anchor) },
+                            onItemLongClickIndexed = { _, item, anchor -> showOfflineOptions(item, anchor) },
+                            onItemFocused = viewModel::onFocused,
+                            isWatched = { _, item -> watchedIds.contains(item.tmdbId) },
+                            isOffline = true,
+                            requireDoubleTapToOpen = HubColors.isNetflixLayout || HubColors.isPrimefly,
+                            requestInitialFocus = isSpotlightTheme &&
+                                !hasSpotlightHero &&
+                                initialSpotlightFocusPending &&
+                                !hasResumeItem,
+                            onInitialFocusHandled = onInitialSpotlightFocusHandled,
+                        )
+                    }
+                }
+
                 itemsIndexed(
                     homeRows,
                     key = { _, row ->
@@ -829,6 +874,7 @@ fun HomeScreen(
                         initialSpotlightFocusPending &&
                         !isEditMode &&
                         resumePoints.isEmpty() &&
+                        offlineMovies.isEmpty() &&
                         index == 0
                     when (row) {
                         is HomeMediaRow.Mdblist -> {
@@ -987,6 +1033,7 @@ fun HomeScreen(
                                 !hasSpotlightHero &&
                                 initialSpotlightFocusPending &&
                                 resumePoints.isEmpty() &&
+                                offlineMovies.isEmpty() &&
                                 homeRows.isEmpty() &&
                                 index == 0,
                             onInitialFocusHandled = onInitialSpotlightFocusHandled,
@@ -1209,7 +1256,9 @@ private fun FocusedBackdrop(viewModel: HomeViewModel) {
 @Composable
 private fun HeroPanel(viewModel: HomeViewModel) {
     val item by viewModel.focused.collectAsStateWithLifecycle()
-    val itemDetail by viewModel.focusedDetail.collectAsStateWithLifecycle()
+    val focusedDetail by viewModel.focusedDetail.collectAsStateWithLifecycle()
+    // Never the previous title's logo and synopsis under the new one's name.
+    val itemDetail = focusedDetail?.takeIf { it.tmdbId == item?.tmdbId && it.type == item?.type }
     val resumedEpisode by viewModel.focusedEpisode.collectAsStateWithLifecycle()
     HeroPanelContent(item, itemDetail, resumedEpisode)
 }
@@ -1406,8 +1455,7 @@ private fun HeroMetadataRow(
 ) {
     val language = LocalConfiguration.current.locales[0].language
     val airDate = resumedEpisode?.airDate?.let { formatAirDate(it, language) }
-    val genre = item.genres.firstOrNull()?.takeIf { it.isNotBlank() }
-        ?: detail?.genres?.firstOrNull()?.takeIf { it.isNotBlank() }
+    val genre = heroGenres(item, detail).firstOrNull()
     val runtime = (item.runtimeMinutes ?: detail?.runtimeMinutes)
         ?.takeIf { it > 0 }
         ?.let { runtimeLabel(it) }

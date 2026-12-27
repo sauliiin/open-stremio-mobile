@@ -15,4 +15,5 @@
     <string name="row_hide">Ocultar lista</string>
     <string name="row_delete">Excluir lista</string>
     <string name="watched_badge_description">Assistido</string>
+    <string name="offline_badge_description">Disponível offline</string>
 </resources>

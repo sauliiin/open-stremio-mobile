@@ -16,15 +16,14 @@ import com.mdblisthub.tv.core.model.RecommendationRow
 import com.mdblisthub.tv.core.model.ResumePoint
 import com.mdblisthub.tv.core.model.ScrobbleTarget
 import com.mdblisthub.tv.core.network.AccountWrites
+import com.mdblisthub.tv.player.OfflineDownloads
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
@@ -60,7 +59,7 @@ internal sealed interface HomeMediaRow {
  */
 internal data class HomeRowReveal(val rowIndex: Int, val id: Long)
 
-@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
+@OptIn(ExperimentalCoroutinesApi::class)
 class HomeViewModel(private val graph: DataGraph) : ViewModel() {
 
     /**
@@ -134,6 +133,32 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
 
     val resumePoints: StateFlow<List<ResumePoint>> = graph.playback.resumePoints
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Films downloaded to this phone, on screen with or without a network. */
+    val offlineMovies: StateFlow<List<MediaItem>> = OfflineDownloads.observeMovies()
+        .map { movies ->
+            movies.map {
+                MediaItem(tmdbId = it.tmdbId, type = it.type, title = it.title, backdropUrl = it.backdropUrl)
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun removeOffline(movie: MediaItem) =
+        OfflineDownloads.remove(graph.appContext, movie.type, movie.tmdbId, season = null, episode = null)
+
+    /** What the local stores hold, read whole rather than row by row. See [emptyHomeState]. */
+    internal val localRows: StateFlow<LocalRows?> = combine(
+        graph.auth.mdblistLinked,
+        graph.lists.observeLists(),
+        graph.homeFeeds.observeFeeds(),
+        graph.addons.observeCatalogs(),
+    ) { linked, lists, feeds, catalogs ->
+        LocalRows(
+            linked = linked,
+            any = lists.isNotEmpty() || feeds.isNotEmpty() || catalogs.isNotEmpty(),
+            visible = lists.any { !it.hidden } || feeds.any { !it.hidden } || catalogs.any { !it.hidden },
+        )
+    }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val watchedIds: StateFlow<Set<Int>> = graph.library.observeBucket(com.mdblisthub.tv.core.model.LibraryBucket.WATCHED)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
@@ -265,7 +290,6 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
 
     /** The episode that card resumes, for the hero panel's date and number. */
     val focusedEpisode: StateFlow<com.mdblisthub.tv.core.model.Episode?> = _focusedResume
-        .debounce { if (it == null) 0L else FANART_SETTLE_MS }
         .flatMapLatest { point ->
             val showId = point?.tmdbId
             val season = point?.season
@@ -288,51 +312,27 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
      * to the poster there means a portrait image stretched to cover a
      * full-bleed landscape panel — soft to the point of looking broken.
      *
-     * This instead watches the *cached detail* for whatever is focused right
-     * now, which [MetadataPrefetcher] is already warming on the same focus
-     * event for the "open feels instant" reason. The poster fallback still
-     * covers the gap before that detail lands; once it does, the fanart
-     * upgrades to the real backdrop in place.
-     *
-     * Debounced, and [focused] deliberately is not: the panel's title and
-     * year are a text swap and should track the remote exactly, but each
-     * distinct URL here is a full-screen `w1280` decode. Sweeping a row used
-     * to queue one per card passed over, which is the single heaviest thing
-     * the home screen did.
+     * This instead watches the hero's own data, which the card's artwork
+     * lookup has already answered for anything on screen. So a tap changes
+     * the whole panel at once, with no wait and no request of its own.
      */
     val focusedBackdropUrl: StateFlow<String?> = _focused
-        .debounce { if (it == null) 0L else FANART_SETTLE_MS }
         .flatMapLatest { item ->
             if (item == null) {
                 flowOf(null)
-            } else if (item.tmdbId <= 0) {
-                flowOf(item.backdropUrl)
             } else {
-                graph.media.observeDetail(item.type, item.tmdbId)
-                    .flatMapLatest { detail ->
-                        val url = detail?.backdropUrl ?: item.backdropUrl
-                        if (url != null) {
-                            flowOf<String?>(url)
-                        } else {
-                            kotlinx.coroutines.flow.flow {
-                                emit(graph.media.getFanartBackdropUrl(item.type, item.tmdbId))
-                            }
-                        }
-                    }
+                graph.media.observeHero(item).map { hero ->
+                    hero?.backdropUrl ?: item.backdropUrl
+                        ?: item.tmdbId.takeIf { it > 0 }
+                            ?.let { graph.media.getFanartBackdropUrl(item.type, it) }
+                }
             }
         }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val focusedDetail: StateFlow<com.mdblisthub.tv.core.model.MediaDetail?> = _focused
-        .debounce { if (it == null) 0L else FANART_SETTLE_MS }
-        .flatMapLatest { item ->
-            if (item == null || item.tmdbId <= 0) {
-                flowOf(null)
-            } else {
-                graph.media.observeDetail(item.type, item.tmdbId)
-            }
-        }
+        .flatMapLatest { item -> if (item == null) flowOf(null) else graph.media.observeHero(item) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /** Trailer MP4 for the focused title, resolved only after a short dwell. */
@@ -413,7 +413,7 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
         spotlightWarmJob?.cancel()
         spotlightWarmJob = viewModelScope.launch {
             // A quick run of swipes warms nothing on the way past.
-            delay(FANART_SETTLE_MS)
+            delay(SPOTLIGHT_SETTLE_MS)
             vetNextSpotlight(index)
         }
     }
@@ -712,13 +712,7 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
     }
 
     private companion object {
-        /**
-         * Matched to the prefetcher's own settle delay: the fanart wants the
-         * detail row that focus-warming is fetching, so waiting the same
-         * beat means the backdrop usually arrives instead of the poster
-         * fallback flashing first.
-         */
-        const val FANART_SETTLE_MS = 350L
+        const val SPOTLIGHT_SETTLE_MS = 350L
         /** A tap is already deliberate, so this is shorter than a remote's dwell. */
         const val TRAILER_DWELL_MS = 1_500L
     }

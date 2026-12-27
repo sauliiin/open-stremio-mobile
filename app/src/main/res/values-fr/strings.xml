@@ -176,6 +176,7 @@
 
     <!-- Home: continue watching -->
     <string name="home_resume_row">Reprendre la lecture</string>
+    <string name="home_offline_row">Disponible hors ligne</string>
     <string name="home_because_you_watched">Parce que vous avez regardé %1$s</string>
     <string name="home_view_details">Voir les détails</string>
     <string name="home_type_show">Série</string>

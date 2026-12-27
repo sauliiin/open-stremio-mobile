@@ -1,5 +1,7 @@
 package com.mdblisthub.tv.core.model
 
+import kotlinx.serialization.Serializable
+
 /**
  * One account-aware MDBList feed rendered alongside lists and addon catalogs.
  *
@@ -18,6 +20,7 @@ data class MdblistHomeFeed(
 )
 
 /** A feed card, optionally pointing directly at a TV episode. */
+@Serializable
 data class MdblistHomeFeedItem(
     val media: MediaItem,
     val season: Int? = null,

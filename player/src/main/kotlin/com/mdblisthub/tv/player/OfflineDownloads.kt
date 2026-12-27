@@ -169,6 +169,15 @@ object OfflineDownloads : DownloadManager.Listener {
         return _downloads.map { it[id] }.distinctUntilChanged()
     }
 
+    /** Films fully on this phone, latest download first. */
+    fun observeMovies(): Flow<List<OfflineMetadata>> =
+        _downloads.map { downloads ->
+            downloads.values
+                .filter { it.completed && it.metadata.type == MediaType.MOVIE }
+                .map { it.metadata }
+                .asReversed()
+        }.distinctUntilChanged()
+
     /** Offline state for the episode cards in one season. */
     fun observeEpisodes(showTmdbId: Int, season: Int): Flow<Map<Int, OfflineDownload>> =
         _downloads.map { downloads ->
