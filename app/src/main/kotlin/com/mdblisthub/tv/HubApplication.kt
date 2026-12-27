@@ -25,6 +25,7 @@ import com.mdblisthub.tv.core.network.NetworkMeter
 import com.mdblisthub.tv.core.ui.theme.HubColors
 import com.mdblisthub.tv.core.ui.coil.AlwaysCrossfadeTransitionFactory
 import com.mdblisthub.tv.player.OfflineDownloads
+import com.mdblisthub.tv.ui.offline.keepOfflineSubtitles
 import com.mdblisthub.tv.torrent.TorrentStreaming
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -69,6 +70,7 @@ class HubApplication : Application(), Configuration.Provider, SingletonImageLoad
         graph = DataGraph(this)
         ApiConfig.LANGUAGE = ApiConfig.metadataLanguageFor(graph.uiPreferences.startupLanguage())
         OfflineDownloads.initialize(this, graph.network.playbackClient)
+        graph.scope.launch { keepOfflineSubtitles(graph) }
 
         // Read before the first frame rather than collected into composition.
         // The palette is global state that composition reads on its very first

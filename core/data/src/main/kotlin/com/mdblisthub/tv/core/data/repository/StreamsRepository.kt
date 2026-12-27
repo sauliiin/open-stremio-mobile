@@ -42,6 +42,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
+import java.io.File
+import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -401,13 +403,20 @@ class StreamsRepository(
      */
     suspend fun subtitleTrack(option: SubtitleOption): SubtitleTrack? = withContext(Dispatchers.IO) {
         runCatching {
+            subtitleFile(option)?.let { SubtitleFileParser.parse(it, option.encoding) }
+        }.getOrNull()?.takeIf { !it.isEmpty }
+    }
+
+    /** The file as served, for keeping. One saved with a download is read from this phone. */
+    suspend fun subtitleFile(option: SubtitleOption): ByteArray? = withContext(Dispatchers.IO) {
+        runCatching {
+            if (option.url.startsWith("file:")) return@runCatching File(URI(option.url)).readBytes()
             val url = resolveSubtitleUrl(option.url) ?: return@runCatching null
             val request = Request.Builder().url(url).build()
             subtitleClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use null
-                SubtitleFileParser.parse(response.body.bytes(), option.encoding)
+                if (response.isSuccessful) response.body.bytes() else null
             }
-        }.getOrNull()?.takeIf { !it.isEmpty }
+        }.getOrNull()
     }
 
     /**

@@ -70,6 +70,7 @@
     <string name="detail_abandon_series">Abandonner la série</string>
     <string name="detail_watch_from_beginning">Regarder depuis le début</string>
     <string name="detail_offline">Hors ligne</string>
+    <string name="detail_offline_episode">Télécharger cet épisode</string>
     <string name="detail_offline_downloading">Hors ligne %1$.1f%%</string>
     <string name="detail_offline_cancel">Annuler le téléchargement</string>
     <string name="detail_offline_failed">Échec du téléchargement — supprimer</string>
@@ -177,7 +178,7 @@
     <!-- Home: continue watching -->
     <string name="home_resume_row">Reprendre la lecture</string>
     <string name="offline_title">Disponible hors ligne</string>
-    <string name="offline_empty">Aucun film téléchargé</string>
+    <string name="offline_empty">Aucun téléchargement pour le moment</string>
     <string name="home_because_you_watched">Parce que vous avez regardé %1$s</string>
     <string name="home_view_details">Voir les détails</string>
     <string name="home_type_show">Série</string>

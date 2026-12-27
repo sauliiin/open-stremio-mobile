@@ -27,6 +27,7 @@ import androidx.media3.exoplayer.offline.Downloader
 import androidx.media3.exoplayer.offline.DownloaderFactory
 import androidx.media3.exoplayer.scheduler.Scheduler
 import androidx.media3.exoplayer.scheduler.PlatformScheduler
+import com.mdblisthub.tv.core.model.CoreText
 import com.mdblisthub.tv.core.model.MediaType
 import com.mdblisthub.tv.core.model.PlayableStream
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +39,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.Call
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.max
@@ -60,6 +62,14 @@ data class OfflineMetadata(
     val stream: PlayableStream,
 ) {
     val id: String get() = OfflineDownloads.id(type, tmdbId, season, episode)
+
+    /** The title, led by the episode so a long name cannot push it out of view. */
+    fun label(languageTag: String): String =
+        if (season != null && episode != null) {
+            "${CoreText.episodeCode(season, episode, languageTag)} • $title"
+        } else {
+            title
+        }
 
     companion object {
         internal fun decode(bytes: ByteArray): OfflineMetadata? = decodeOfflineMetadata(bytes)
@@ -169,13 +179,16 @@ object OfflineDownloads : DownloadManager.Listener {
         return _downloads.map { it[id] }.distinctUntilChanged()
     }
 
-    /** Films fully on this phone, latest download first. */
-    fun observeMovies(): Flow<List<OfflineMetadata>> =
+    /** Films and episodes fully on this phone, latest download first. */
+    fun observeCompleted(): Flow<List<OfflineMetadata>> =
         _downloads.map { downloads ->
-            downloads.values
-                .filter { it.completed && it.metadata.type == MediaType.MOVIE }
-                .map { it.metadata }
-                .asReversed()
+            downloads.values.filter { it.completed }.map { it.metadata }.asReversed()
+        }.distinctUntilChanged()
+
+    /** Everything asked for and not being removed, finished or not. */
+    fun observeRequested(): Flow<List<OfflineMetadata>> =
+        _downloads.map { downloads ->
+            downloads.values.filter { it.status != OfflineStatus.REMOVING }.map { it.metadata }
         }.distinctUntilChanged()
 
     /** Offline state for the episode cards in one season. */
@@ -424,8 +437,8 @@ class OfflineDownloadService : DownloadService(
             ?.request
             ?.data
             ?.let(::decodeOfflineMetadata)
-            ?.title
-            ?.takeIf { it.isNotBlank() }
+            ?.takeIf { it.title.isNotBlank() }
+            ?.label(Locale.getDefault().toLanguageTag())
             ?: getString(R.string.offline_notification_progress)
         return notificationHelper.buildProgressNotification(
             this,

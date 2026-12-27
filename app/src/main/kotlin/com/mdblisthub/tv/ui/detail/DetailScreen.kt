@@ -55,11 +55,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -122,6 +125,7 @@ import com.mdblisthub.tv.core.ui.component.RatingBadges
 import com.mdblisthub.tv.core.ui.theme.HubColors
 import com.mdblisthub.tv.core.ui.theme.HubDimens
 import com.mdblisthub.tv.core.ui.theme.HubTokens
+import com.mdblisthub.tv.player.OfflineDownload
 import com.mdblisthub.tv.player.OfflineStatus
 import com.mdblisthub.tv.ui.component.HubButton
 import com.mdblisthub.tv.ui.component.formatAirDate
@@ -178,7 +182,9 @@ fun DetailScreen(
     val optionWatchedLabel = stringResource(R.string.media_options_mark_watched)
     val optionUnwatchedLabel = stringResource(R.string.media_options_mark_unwatched)
     val episodeWatchFromBeginningLabel = stringResource(R.string.detail_watch_from_beginning)
-    val episodeOfflineLabel = stringResource(R.string.detail_offline)
+    val episodeDownloadLabel = stringResource(R.string.detail_offline_episode)
+    val episodeCancelDownloadLabel = stringResource(R.string.detail_offline_cancel)
+    val episodeRemoveDownloadLabel = stringResource(R.string.detail_offline_remove)
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     var buttonRowHadFocus by remember { mutableStateOf(false) }
@@ -398,21 +404,8 @@ fun DetailScreen(
                         // exposed on each episode's long-press menu below. A
                         // film has no episode row, so it keeps this action.
                         if (type == MediaType.MOVIE) {
-                            val offlineLabel = when (offline?.status) {
-                                null -> stringResource(R.string.detail_offline)
-                                OfflineStatus.DOWNLOADING -> {
-                                    val percent = offline?.percentDownloaded?.coerceIn(0f, 100f) ?: 0f
-                                    stringResource(R.string.detail_offline_downloading, percent)
-                                }
-                                OfflineStatus.QUEUED -> stringResource(R.string.detail_offline_cancel)
-                                OfflineStatus.REMOVING -> stringResource(R.string.detail_offline_removing)
-                                OfflineStatus.FAILED -> stringResource(R.string.detail_offline_failed)
-                                OfflineStatus.COMPLETED,
-                                OfflineStatus.STOPPED,
-                                -> stringResource(R.string.detail_offline_remove)
-                            }
                             HubButton(
-                                text = offlineLabel,
+                                text = offline?.let { offlineLabel(it) } ?: stringResource(R.string.detail_offline),
                                 enabled = offline?.status != OfflineStatus.REMOVING,
                                 onClick = {
                                     if (offline == null) {
@@ -529,6 +522,7 @@ fun DetailScreen(
                         showTmdbId = tmdbId,
                         appLanguage = appLanguage,
                         onOpenDetails = { episodeDetails = it },
+                        onDownload = { ep -> onOffline(ep.seasonNumber, ep.episodeNumber) },
                         onOpenOptions = { ep, anchor ->
                             val episodeOffline = offlineEpisodes[ep.episodeNumber]
                             PosterActionOverlayHost.show(
@@ -550,8 +544,14 @@ fun DetailScreen(
                                             onSelectSource(ep.seasonNumber, ep.episodeNumber)
                                         },
                                         PosterOverlayAction(
-                                            episodeOfflineLabel,
-                                            Icons.Default.Download,
+                                            when (episodeOffline?.status) {
+                                                null -> episodeDownloadLabel
+                                                OfflineStatus.QUEUED,
+                                                OfflineStatus.DOWNLOADING,
+                                                -> episodeCancelDownloadLabel
+                                                else -> episodeRemoveDownloadLabel
+                                            },
+                                            if (episodeOffline == null) Icons.Default.Download else Icons.Default.Delete,
                                         ) {
                                             if (episodeOffline == null) {
                                                 onOffline(ep.seasonNumber, ep.episodeNumber)
@@ -669,7 +669,16 @@ fun DetailScreen(
         episodeDetails?.let { episode ->
             EpisodeDetailsDialog(
                 episode = episode,
+                download = offlineEpisodes[episode.episodeNumber],
                 appLanguage = appLanguage,
+                onOffline = {
+                    if (offlineEpisodes[episode.episodeNumber] == null) {
+                        episodeDetails = null
+                        onOffline(episode.seasonNumber, episode.episodeNumber)
+                    } else {
+                        viewModel.removeOffline(episode)
+                    }
+                },
                 onPlay = {
                     episodeDetails = null
                     onPlay(episode.seasonNumber, episode.episodeNumber)
@@ -687,7 +696,9 @@ fun DetailScreen(
 @Composable
 private fun EpisodeDetailsDialog(
     episode: Episode,
+    download: OfflineDownload?,
     appLanguage: String,
+    onOffline: () -> Unit,
     onPlay: () -> Unit,
     onSelectSource: () -> Unit,
     onDismiss: () -> Unit,
@@ -775,8 +786,29 @@ private fun EpisodeDetailsDialog(
                 onClick = onSelectSource,
                 modifier = Modifier.fillMaxWidth(),
             )
+            HubButton(
+                text = download?.let { offlineLabel(it) } ?: stringResource(R.string.detail_offline_episode),
+                enabled = download?.status != OfflineStatus.REMOVING,
+                onClick = onOffline,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
+}
+
+/** Where a download stands, worded as what tapping it does once there is one. */
+@Composable
+private fun offlineLabel(download: OfflineDownload): String = when (download.status) {
+    OfflineStatus.DOWNLOADING -> stringResource(
+        R.string.detail_offline_downloading,
+        download.percentDownloaded.coerceIn(0f, 100f),
+    )
+    OfflineStatus.QUEUED -> stringResource(R.string.detail_offline_cancel)
+    OfflineStatus.REMOVING -> stringResource(R.string.detail_offline_removing)
+    OfflineStatus.FAILED -> stringResource(R.string.detail_offline_failed)
+    OfflineStatus.COMPLETED,
+    OfflineStatus.STOPPED,
+    -> stringResource(R.string.detail_offline_remove)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -784,11 +816,12 @@ private fun EpisodeDetailsDialog(
 private fun EpisodeRow(
     episodes: List<Episode>,
     watchedEpisodes: Set<String>,
-    offlineEpisodes: Map<Int, com.mdblisthub.tv.player.OfflineDownload>,
+    offlineEpisodes: Map<Int, OfflineDownload>,
     dimUnwatched: Boolean,
     showTmdbId: Int,
     appLanguage: String,
     onOpenDetails: (Episode) -> Unit,
+    onDownload: (Episode) -> Unit,
     onOpenOptions: (Episode, PosterCardAnchor) -> Unit,
 ) {
     if (episodes.isEmpty()) return
@@ -918,6 +951,32 @@ private fun EpisodeRow(
                                 size = 24.dp
                             )
                         }
+                        val download = offlineEpisodes[episode.episodeNumber]
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(HubTokens.Size.touchTarget)
+                                // Once there is a download, the dialog is
+                                // where it is cancelled or removed: too easy
+                                // to do by accident from a corner of the card.
+                                .clickable { if (download == null) onDownload(episode) else onOpenDetails(episode) }
+                                .padding(8.dp)
+                                .clip(CircleShape)
+                                .background(HubColors.Background.copy(alpha = 0.72f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (download?.completed == true) {
+                                    Icons.Rounded.DownloadDone
+                                } else {
+                                    Icons.Rounded.SaveAlt
+                                },
+                                contentDescription = download?.let { offlineLabel(it) }
+                                    ?: stringResource(R.string.detail_offline_episode),
+                                tint = if (download == null) HubColors.Text else HubColors.AccentSoft,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                         episode.airDate
                             ?.let { formatAirDate(it, appLanguage) }
                             ?.let { formatted ->
@@ -952,18 +1011,7 @@ private fun EpisodeRow(
                     )
                     offlineEpisodes[episode.episodeNumber]?.let { download ->
                         Text(
-                            text = when (download.status) {
-                                OfflineStatus.DOWNLOADING -> stringResource(
-                                    R.string.detail_offline_downloading,
-                                    download.percentDownloaded.coerceIn(0f, 100f),
-                                )
-                                OfflineStatus.QUEUED -> stringResource(R.string.detail_offline_cancel)
-                                OfflineStatus.REMOVING -> stringResource(R.string.detail_offline_removing)
-                                OfflineStatus.FAILED -> stringResource(R.string.detail_offline_failed)
-                                OfflineStatus.COMPLETED,
-                                OfflineStatus.STOPPED,
-                                -> stringResource(R.string.detail_offline_remove)
-                            },
+                            text = offlineLabel(download),
                             style = MaterialTheme.typography.labelSmall,
                             color = HubColors.AccentSoft,
                             maxLines = 1,

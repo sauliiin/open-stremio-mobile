@@ -210,7 +210,7 @@ fun HomeScreen(
     val addonCatalogs by viewModel.addonCatalogs.collectAsStateWithLifecycle()
     val allAddonCatalogs by viewModel.allAddonCatalogs.collectAsStateWithLifecycle()
     val resumePoints by viewModel.resumePoints.collectAsStateWithLifecycle()
-    val hasOfflineMovies by viewModel.hasOfflineMovies.collectAsStateWithLifecycle()
+    val hasOffline by viewModel.hasOffline.collectAsStateWithLifecycle()
     // `focused`, `focusedBackdropUrl` and `focusedDetail` are deliberately NOT
     // collected here. Reading them at this level made this ~500-line composable
     // the recomposition scope for every single card the D-pad passes over.
@@ -1010,7 +1010,7 @@ fun HomeScreen(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (hasOfflineMovies && !isEditMode) {
+            if (hasOffline && !isEditMode) {
                 OfflineButton(onClick = onOpenOffline)
             }
             if (homeRows.isNotEmpty() || allLists.isNotEmpty() || allFeeds.isNotEmpty() || allAddonCatalogs.isNotEmpty()) {

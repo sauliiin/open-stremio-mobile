@@ -318,7 +318,7 @@ fun HubNavHost(graph: DataGraph) {
             OfflineScreen(
                 graph = graph,
                 onBack = { navController.popBackStack() },
-                onPlay = { playItem(it, null, null) },
+                onPlay = playItem,
                 onOpenTitle = openTitle,
             )
         }

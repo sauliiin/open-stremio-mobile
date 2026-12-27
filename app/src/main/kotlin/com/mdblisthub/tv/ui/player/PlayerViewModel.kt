@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mdblisthub.tv.core.data.DataGraph
+import com.mdblisthub.tv.core.data.repository.OfflineSubtitlesRepository
 import com.mdblisthub.tv.core.data.mapper.Languages
 import com.mdblisthub.tv.core.data.mapper.SubtitleMatcher
 import com.mdblisthub.tv.core.model.CoreText
@@ -230,6 +231,7 @@ class PlayerViewModel(
                     hint = start.hint,
                     alwaysDecodeDtsHd = graph.uiPreferences.alwaysDecodeDtsHd.first(),
                 )
+                loadOfflineSubtitles(offline.metadata.id, scrobbleTarget.stremioId())
                 return
             }
         }
@@ -276,6 +278,22 @@ class PlayerViewModel(
         viewModelScope.launch {
             val options = graph.streams.subtitles(type, stremioId)
             _ui.update { it.copy(subtitles = options) }
+        }
+    }
+
+    /**
+     * What was kept with the download, at once. The rest of the list follows
+     * when there is a network to ask, for whoever wants another one.
+     */
+    private fun loadOfflineSubtitles(downloadId: String, stremioId: String?) {
+        viewModelScope.launch {
+            val saved = graph.offlineSubtitles.saved(downloadId)
+            _ui.update { it.copy(subtitles = saved) }
+            if (stremioId == null) return@launch
+            val savedKeys = saved.mapTo(mutableSetOf()) { it.key }
+            val online = graph.streams.subtitles(type, stremioId)
+                .filterNot { OfflineSubtitlesRepository.KEY_PREFIX + it.key in savedKeys }
+            _ui.update { it.copy(subtitles = saved + online) }
         }
     }
 

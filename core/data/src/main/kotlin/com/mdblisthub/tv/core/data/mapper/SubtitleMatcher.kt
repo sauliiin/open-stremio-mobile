@@ -20,32 +20,41 @@ import com.mdblisthub.tv.core.model.SubtitleOption
  */
 object SubtitleMatcher {
 
-    fun bestMatch(options: List<SubtitleOption>, playingRelease: String?, preferredLang: String? = null): SubtitleOption? {
+    fun bestMatch(options: List<SubtitleOption>, playingRelease: String?, preferredLang: String? = null): SubtitleOption? =
+        bestMatches(options, playingRelease, preferredLang).firstOrNull()
+
+    /**
+     * Every option in the language [bestMatch] settles on, best first. A
+     * download keeps more than one, for when the first is out of sync and
+     * there is no network to try another.
+     */
+    fun bestMatches(
+        options: List<SubtitleOption>,
+        playingRelease: String?,
+        preferredLang: String? = null,
+    ): List<SubtitleOption> {
         val releaseTokens = playingRelease?.let(::tokens) ?: emptySet()
 
-        if (preferredLang != null) {
-            val preferred = bestOf(options.filter { Languages.matches(it.lang, preferredLang) }, releaseTokens)
-            if (preferred != null) return preferred
-        }
-
-        return bestOf(options.filter { it.lang.looksPortuguese() }, releaseTokens)
-            ?: bestOf(options.filter { it.lang.looksEnglish() }, releaseTokens)
+        val preferred = options.filter { preferredLang != null && Languages.matches(it.lang, preferredLang) }
+        val candidates = preferred
+            .ifEmpty { options.filter { it.lang.looksPortuguese() } }
+            .ifEmpty { options.filter { it.lang.looksEnglish() } }
+        return ranked(candidates, releaseTokens)
     }
 
     /**
-     * Two keys, most-significant first. `compareBy` and `maxWithOrNull` both
-     * keep the first element on a full tie, which is what turns "no release
+     * Two keys, most-significant first. The sort is stable, so a full tie
+     * keeps the source's order, which is what turns "no release
      * text on either side" into "no downloads on either side" into "whichever
      * the source listed first" — each falls through to the next rather than
      * needing its own branch, because an empty [releaseTokens] set makes
      * every intersection score 0 regardless of candidate.
      */
-    private fun bestOf(candidates: List<SubtitleOption>, releaseTokens: Set<String>): SubtitleOption? =
-        candidates.maxWithOrNull(
-            compareBy(
-                { tokens(it.releaseHint.orEmpty()).intersect(releaseTokens).size },
-                { it.popularity },
-            ),
+    private fun ranked(candidates: List<SubtitleOption>, releaseTokens: Set<String>): List<SubtitleOption> =
+        candidates.sortedWith(
+            compareByDescending<SubtitleOption> {
+                tokens(it.releaseHint.orEmpty()).intersect(releaseTokens).size
+            }.thenByDescending { it.popularity },
         )
 
     /**

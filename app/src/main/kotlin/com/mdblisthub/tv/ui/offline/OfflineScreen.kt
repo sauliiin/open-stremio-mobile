@@ -51,6 +51,7 @@ import com.mdblisthub.tv.core.ui.theme.HubColors
 import com.mdblisthub.tv.core.ui.theme.HubDimens
 import com.mdblisthub.tv.core.ui.theme.HubTokens
 import com.mdblisthub.tv.player.OfflineDownloads
+import com.mdblisthub.tv.player.OfflineMetadata
 import com.mdblisthub.tv.ui.hubViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -58,48 +59,53 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
 class OfflineViewModel(private val graph: DataGraph) : ViewModel() {
+    val languageTag: String = graph.uiPreferences.startupLanguage()
+
     /** Null until the downloads have been read, so "none" is never shown early. */
-    val movies: StateFlow<List<MediaItem>?> = OfflineDownloads.observeMovies()
-        .map { movies ->
-            movies.map {
-                MediaItem(tmdbId = it.tmdbId, type = it.type, title = it.title, backdropUrl = it.backdropUrl)
-            }
-        }
+    val downloads: StateFlow<List<OfflineMetadata>?> = OfflineDownloads.observeCompleted()
+        .map { inShelfOrder(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    fun remove(movie: MediaItem) =
-        OfflineDownloads.remove(graph.appContext, movie.type, movie.tmdbId, season = null, episode = null)
+    fun remove(download: OfflineMetadata) = OfflineDownloads.remove(graph.appContext, download.id)
 }
 
-/** The films downloaded to this phone, and nothing that needs a network. */
+/** Latest title first, with the episodes of one show together and in order. */
+internal fun inShelfOrder(downloads: List<OfflineMetadata>): List<OfflineMetadata> = downloads
+    .groupBy { it.type to it.tmdbId }
+    .values
+    .flatMap { title -> title.sortedWith(compareBy({ it.season }, { it.episode })) }
+
+/** The films and episodes downloaded to this phone, and nothing that needs a network. */
 @Composable
 fun OfflineScreen(
     graph: DataGraph,
     onBack: () -> Unit,
-    onPlay: (MediaItem) -> Unit,
+    onPlay: (MediaItem, season: Int?, episode: Int?) -> Unit,
     onOpenTitle: (MediaItem) -> Unit,
 ) {
     val viewModel = hubViewModel { OfflineViewModel(graph) }
-    val movies by viewModel.movies.collectAsStateWithLifecycle()
+    val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val playLabel = stringResource(R.string.media_options_play)
     val infoLabel = stringResource(R.string.media_options_info)
     val removeLabel = stringResource(R.string.detail_offline_remove)
 
     // A tap offers to play rather than opening the title: with no network its
     // page may have nothing to show, while the film itself is right here.
-    val showOptions: (MediaItem, PosterCardAnchor) -> Unit = { item, anchor ->
+    val showOptions: (OfflineMetadata, MediaItem, PosterCardAnchor) -> Unit = { download, item, anchor ->
         PosterActionOverlayHost.show(
             PosterOverlayRequest(
                 anchor = anchor,
                 title = item.title,
                 actions = listOf(
-                    PosterOverlayAction(playLabel, Icons.Default.PlayArrow) { onPlay(item) },
+                    PosterOverlayAction(playLabel, Icons.Default.PlayArrow) {
+                        onPlay(item, download.season, download.episode)
+                    },
                     PosterOverlayAction(infoLabel, Icons.Default.Info) { onOpenTitle(item) },
                     PosterOverlayAction(
                         label = removeLabel,
                         icon = Icons.Default.Delete,
                         isDestructive = true,
-                        onSelected = { viewModel.remove(item) },
+                        onSelected = { viewModel.remove(download) },
                     ),
                 ),
             ),
@@ -130,7 +136,7 @@ fun OfflineScreen(
             )
         }
 
-        val shown = movies
+        val shown = downloads
         if (shown?.isEmpty() == true) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
@@ -150,12 +156,22 @@ fun OfflineScreen(
                     contentPadding = PaddingValues(bottom = HubTokens.Size.contentBottomClearance),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(shown, key = { it.key }) { item ->
+                    items(shown, key = { it.id }) { download ->
+                        val item = remember(download) {
+                            MediaItem(
+                                tmdbId = download.tmdbId,
+                                type = download.type,
+                                title = download.label(viewModel.languageTag),
+                                backdropUrl = download.backdropUrl,
+                                // Else the card would show the show's name alone.
+                                titleIsLabel = download.episode != null,
+                            )
+                        }
                         PosterCard(
                             item = item,
                             onClick = {},
-                            onClickWithAnchor = { anchor -> showOptions(item, anchor) },
-                            onLongClick = { anchor -> showOptions(item, anchor) },
+                            onClickWithAnchor = { anchor -> showOptions(download, item, anchor) },
+                            onLongClick = { anchor -> showOptions(download, item, anchor) },
                         )
                     }
                 }

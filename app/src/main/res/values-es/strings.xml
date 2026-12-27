@@ -70,6 +70,7 @@
     <string name="detail_abandon_series">Abandonar serie</string>
     <string name="detail_watch_from_beginning">Ver desde el principio</string>
     <string name="detail_offline">Offline</string>
+    <string name="detail_offline_episode">Descargar este episodio</string>
     <string name="detail_offline_downloading">Offline %1$.1f%%</string>
     <string name="detail_offline_cancel">Cancelar offline</string>
     <string name="detail_offline_failed">Offline falló — quitar</string>
@@ -177,7 +178,7 @@
     <!-- Home: continuar viendo -->
     <string name="home_resume_row">Continuar viendo</string>
     <string name="offline_title">Disponible sin conexión</string>
-    <string name="offline_empty">No hay películas descargadas</string>
+    <string name="offline_empty">Aún no hay descargas</string>
     <string name="home_because_you_watched">Porque viste %1$s</string>
     <string name="home_view_details">Ver detalles</string>
     <string name="home_type_show">Serie</string>

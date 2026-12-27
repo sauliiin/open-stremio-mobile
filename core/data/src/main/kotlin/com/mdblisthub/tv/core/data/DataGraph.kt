@@ -9,6 +9,7 @@ import com.mdblisthub.tv.core.data.repository.ListPreferencesSyncRepository
 import com.mdblisthub.tv.core.data.repository.ListsRepository
 import com.mdblisthub.tv.core.data.repository.MediaRepository
 import com.mdblisthub.tv.core.data.repository.HomeFeedsRepository
+import com.mdblisthub.tv.core.data.repository.OfflineSubtitlesRepository
 import com.mdblisthub.tv.core.data.repository.PlaybackRepository
 import com.mdblisthub.tv.core.data.repository.RecommendationsRepository
 import com.mdblisthub.tv.core.data.repository.StreamsRepository
@@ -148,6 +149,13 @@ class DataGraph(context: Context) {
     val streams by lazy { StreamsRepository(
         network.stremio, addons, network.addonClient, network.openSubtitles, network.wyzie,
     ) }
+    val offlineSubtitles by lazy {
+        OfflineSubtitlesRepository(
+            root = File(appContext.filesDir, "offline-subtitles"),
+            search = streams::subtitles,
+            download = streams::subtitleFile,
+        )
+    }
     val skipSegments by lazy { SkipSegmentsRepository(network.introDb) }
     val library by lazy { LibraryRepository(
         mdblist = MdblistLibrarySource(network.mdblist, session),

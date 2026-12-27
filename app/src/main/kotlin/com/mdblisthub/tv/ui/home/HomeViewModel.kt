@@ -20,6 +20,7 @@ import com.mdblisthub.tv.player.OfflineDownloads
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -135,7 +136,7 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** Whether there is anything behind the downloads button. */
-    val hasOfflineMovies: StateFlow<Boolean> = OfflineDownloads.observeMovies()
+    val hasOffline: StateFlow<Boolean> = OfflineDownloads.observeCompleted()
         .map { it.isNotEmpty() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
@@ -328,7 +329,22 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
         .flatMapLatest { item -> if (item == null) flowOf(null) else graph.media.observeHero(item) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    /** Trailer MP4 for the focused title, resolved only after a short dwell. */
+    private val trailerCloses = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    /** The title whose trailer the viewer closed: it stays closed until another takes focus. */
+    private var closedTrailerOf: String? = null
+
+    fun closeTrailer() {
+        trailerCloses.tryEmit(Unit)
+    }
+
+    /**
+     * Trailer MP4 for the focused title, resolved only after a dwell on it.
+     *
+     * The dwell counts time looking at Home and nothing else. Leaving stops it
+     * at once and forgets the trailer, or it would run out behind an open
+     * title and the trailer would start by itself on the way back.
+     */
     val focusedTrailerUrl: StateFlow<String?> = combine(
         graph.uiPreferences.autotrailer,
         // Resolving an addon card's TMDB id republishes the same title; that
@@ -345,15 +361,23 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
                     // Clear the previous title immediately; resolving the next
                     // one happens only if focus remains still through the dwell.
                     emit(null)
+                    val title = item.imdbId ?: item.key
+                    if (closedTrailerOf == title) return@flow
+                    closedTrailerOf = null
                     delay(TRAILER_DWELL_MS)
                     val imdbId = item.imdbId?.takeIf(String::isNotBlank)
                         ?: graph.media.observeDetail(item.type, item.tmdbId).first()?.imdbId
-                    emit(imdbId?.let { runCatching { graph.trailers.mp4For(it) }.getOrNull() })
+                    val url = imdbId?.let { runCatching { graph.trailers.mp4For(it) }.getOrNull() }
+                        ?: return@flow
+                    emit(url)
+                    trailerCloses.first()
+                    closedTrailerOf = title
+                    emit(null)
                 }
             }
         }
         .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 0, replayExpirationMillis = 0), null)
 
     /**
      * "Porque você assistiu" — built once per visit, not persisted: unlike
@@ -706,8 +730,8 @@ class HomeViewModel(private val graph: DataGraph) : ViewModel() {
 
     private companion object {
         const val SPOTLIGHT_SETTLE_MS = 350L
-        /** A tap is already deliberate, so this is shorter than a remote's dwell. */
-        const val TRAILER_DWELL_MS = 1_500L
+        /** Long enough that a tap on the way to something else never starts one. */
+        const val TRAILER_DWELL_MS = 6_000L
     }
 
     private fun catalogCacheKey(catalog: AddonCatalog): String =
